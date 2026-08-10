@@ -1,0 +1,50 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    
+    <!-- Background Shadow of the Notepad -->
+    <path
+        android:fillColor="#15000000"
+        android:pathData="M34,30 h38 a6,6 0 0 1 6,6 v42 a6,6 0 0 1 -6,6 h-38 a6,6 0 0 1 -6,-6 v-42 a6,6 0 0 1 6,-6 z" />
+
+    <!-- Notepad Body (Centered in safe zone) -->
+    <path
+        android:fillColor="#FFE082"
+        android:pathData="M32,28 h38 a6,6 0 0 1 6,6 v42 a6,6 0 0 1 -6,6 h-38 a6,6 0 0 1 -6,-6 v-42 a6,6 0 0 1 6,-6 z" />
+
+    <!-- Notepad Header Strip -->
+    <path
+        android:fillColor="#FFB300"
+        android:pathData="M32,28 h38 a6,6 0 0 1 6,6 v8 h-50 v-8 a6,6 0 0 1 6,-6 z" />
+
+    <!-- Binder rings/holes at the top -->
+    <path
+        android:fillColor="#37474F"
+        android:pathData="M40,20 h4 v10 h-4 z M52,20 h4 v10 h-4 z M64,20 h4 v10 h-4 z" />
+
+    <!-- Notepad Lines -->
+    <path
+        android:fillColor="#BCAAA4"
+        android:pathData="M38,48 h26 v2 h-26 z M38,56 h26 v2 h-26 z M38,64 h20 v2 h-20 z" />
+
+    <!-- Sharp Pencil drawing diagonally -->
+    <!-- Pencil body -->
+    <path
+        android:fillColor="#1E88E5"
+        android:pathData="M56,74 L84,46 L74,36 L46,64 Z" />
+    <!-- Pencil tip (wood) -->
+    <path
+        android:fillColor="#FFD54F"
+        android:pathData="M46,64 L42,70 L48,70 Z" />
+    <!-- Pencil lead point -->
+    <path
+        android:fillColor="#263238"
+        android:pathData="M42,70 L40,72 L44,72 Z" />
+    <!-- Pencil eraser (pink) -->
+    <path
+        android:fillColor="#FF8A80"
+        android:pathData="M82,44 L86,40 A4,4 0 0 0 82,36 L78,40 Z" />
+
+</vector>
