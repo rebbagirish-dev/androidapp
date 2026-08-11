@@ -299,14 +299,50 @@ class NotesViewModel(
         SocketService.connect(roomId, username, object : SocketService.SocketListener {
             override fun onMessageReceived(msg: ChatMessage) {
                 viewModelScope.launch {
-                    if (chatRepository.getMessageByDocName(msg.firestoreDocumentName) == null) {
+                    val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
+                    val isChatActive = currentScreen.value is Screen.ChatView
+                    
+                    if (existing == null) {
                         chatRepository.insertMessage(msg)
                         SocketService.emitDelivered(msg.firestoreDocumentName, roomId)
-                        if (currentScreen.value !is Screen.ChatView) triggerNotification(getApplication())
+                        
+                        if (isChatActive) {
+                            SocketService.emitRead(roomId, username, msg.firestoreDocumentName)
+                            chatRepository.insertMessage(msg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                        } else {
+                            triggerNotification(getApplication())
+                        }
+                    } else {
+                        // Priority check: Don't downgrade status
+                        val currentStatusOrder = existing.status.ordinal
+                        val newStatusOrder = msg.status.ordinal
+                        
+                        if (newStatusOrder > currentStatusOrder || msg.isEdited || msg.isDeleted) {
+                            chatRepository.insertMessage(msg)
+                        }
+                        
+                        if (isChatActive && msg.status != MessageStatus.READ && !msg.isFromUser) {
+                            SocketService.emitRead(roomId, username, msg.firestoreDocumentName)
+                            chatRepository.insertMessage(msg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                        }
                     }
                 }
             }
-            override fun onMessageDeleted(id: String) { viewModelScope.launch { chatRepository.deleteMessageByDocName(id) } }
+
+            override fun onMessageEdited(msg: ChatMessage) {
+                viewModelScope.launch {
+                    chatRepository.insertMessage(msg)
+                }
+            }
+
+            override fun onMessageDeleted(id: String) { 
+                viewModelScope.launch { 
+                    val msg = chatRepository.getMessageByDocName(id)
+                    if (msg != null) {
+                        chatRepository.insertMessage(msg.copy(messageText = "This message was deleted", isDeleted = true, imagePath = null))
+                    }
+                } 
+            }
             override fun onRoomCleared() { viewModelScope.launch { chatRepository.clearAllMessages() } }
             override fun onStatusUpdate(data: JSONObject) {
                 viewModelScope.launch {
@@ -316,15 +352,16 @@ class NotesViewModel(
                         val allMsgs = chatMessages.value
                         val ref = allMsgs.find { it.firestoreDocumentName == lastId }
                         if (ref != null) {
-                            allMsgs.filter { it.isFromUser && it.timestamp <= ref.timestamp && it.status != MessageStatus.READ }
+                            allMsgs.filter { it.isFromUser && it.timestamp <= ref.timestamp && it.status.ordinal < MessageStatus.READ.ordinal }
                                 .forEach { chatRepository.insertMessage(it.copy(status = MessageStatus.READ, readAt = readAt)) }
                         }
                     } else {
                         val id = data.optString("id")
-                        val status = try { MessageStatus.valueOf(data.optString("status")) } catch(e: Exception) { MessageStatus.SENT }
+                        val statusStr = data.optString("status")
+                        val status = try { MessageStatus.valueOf(statusStr.uppercase(java.util.Locale.US)) } catch(e: Exception) { MessageStatus.SENT }
                         val time = data.optLong("deliveredAt", data.optLong("readAt", 0L))
                         chatRepository.getMessageByDocName(id)?.let {
-                            if (it.isFromUser) {
+                            if (it.isFromUser && status.ordinal > it.status.ordinal) {
                                 val updated = if (status == MessageStatus.READ) it.copy(status = status, readAt = time)
                                              else it.copy(status = status, deliveredAt = time)
                                 chatRepository.insertMessage(updated)
@@ -340,11 +377,16 @@ class NotesViewModel(
                         val obj = arr.getJSONObject(i)
                         chatRepository.getMessageByDocName(obj.optString("id"))?.let {
                             if (it.isFromUser) {
-                                chatRepository.insertMessage(it.copy(
-                                    status = try { MessageStatus.valueOf(obj.optString("status")) } catch(e: Exception) { it.status },
-                                    deliveredAt = if (obj.has("deliveredAt")) obj.getLong("deliveredAt") else it.deliveredAt,
-                                    readAt = if (obj.has("readAt")) obj.getLong("readAt") else it.readAt
-                                ))
+                                val sStr = obj.optString("status")
+                                val newStatus = try { MessageStatus.valueOf(sStr.uppercase(java.util.Locale.US)) } catch(e: Exception) { it.status }
+                                
+                                if (newStatus.ordinal > it.status.ordinal) {
+                                    chatRepository.insertMessage(it.copy(
+                                        status = newStatus,
+                                        deliveredAt = if (obj.has("deliveredAt")) obj.getLong("deliveredAt") else it.deliveredAt,
+                                        readAt = if (obj.has("readAt")) obj.getLong("readAt") else it.readAt
+                                    ))
+                                }
                             }
                         }
                     }
@@ -368,6 +410,15 @@ class NotesViewModel(
                 isSyncing.value = false
                 SocketService.syncStatus(roomId, username, prefs.getLong("last_status_sync", 0L))
                 SocketService.requestPresence(roomId)
+                viewModelScope.launch {
+                    // When connecting, if we are in ChatView, ensure all received messages are marked READ
+                    if (currentScreen.value is Screen.ChatView) {
+                        chatMessages.value.filter { !it.isFromUser && it.status.ordinal < MessageStatus.READ.ordinal }
+                            .lastOrNull()?.let {
+                                SocketService.emitRead(roomId, username, it.firestoreDocumentName)
+                            }
+                    }
+                }
             }
             override fun onDisconnect() { isSyncing.value = true }
         })
@@ -387,7 +438,26 @@ class NotesViewModel(
                                 .forEach { msg ->
                                     val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
                                     val final = if (existing != null) {
-                                        msg.copy(isFromUser = existing.isFromUser, replyToId = if (msg.replyToId.isNullOrBlank()) existing.replyToId else msg.replyToId, replyToText = if (msg.replyToText.isNullOrBlank()) existing.replyToText else msg.replyToText, replyToSender = if (msg.replyToSender.isNullOrBlank()) existing.replyToSender else msg.replyToSender)
+                                        // Priority 1: Don't overwrite locally edited/deleted messages with stale server data
+                                        if ((existing.isEdited && !msg.isEdited) || (existing.isDeleted && !msg.isDeleted)) {
+                                            existing.copy(
+                                                status = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status,
+                                                deliveredAt = msg.deliveredAt ?: existing.deliveredAt,
+                                                readAt = msg.readAt ?: existing.readAt
+                                            )
+                                        } else {
+                                            // Priority 2: Don't downgrade status (READ > DELIVERED > SENT)
+                                            val finalStatus = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status
+                                            msg.copy(
+                                                isFromUser = existing.isFromUser, 
+                                                status = finalStatus,
+                                                deliveredAt = if (msg.deliveredAt != null) msg.deliveredAt else existing.deliveredAt,
+                                                readAt = if (msg.readAt != null) msg.readAt else existing.readAt,
+                                                replyToId = if (msg.replyToId.isNullOrBlank()) existing.replyToId else msg.replyToId, 
+                                                replyToText = if (msg.replyToText.isNullOrBlank()) existing.replyToText else msg.replyToText, 
+                                                replyToSender = if (msg.replyToSender.isNullOrBlank()) existing.replyToSender else msg.replyToSender
+                                            )
+                                        }
                                     } else msg
                                     val updated = if (isChatActive && !final.isFromUser && final.status != MessageStatus.READ) {
                                         RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.READ)
@@ -406,7 +476,26 @@ class NotesViewModel(
                                 .forEach { msg ->
                                     val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
                                     val final = if (existing != null) {
-                                        msg.copy(isFromUser = existing.isFromUser, replyToId = if (msg.replyToId.isNullOrBlank()) existing.replyToId else msg.replyToId, replyToText = if (msg.replyToText.isNullOrBlank()) existing.replyToText else msg.replyToText, replyToSender = if (msg.replyToSender.isNullOrBlank()) existing.replyToSender else msg.replyToSender)
+                                        // Priority 1: Don't overwrite locally edited/deleted messages with stale server data
+                                        if ((existing.isEdited && !msg.isEdited) || (existing.isDeleted && !msg.isDeleted)) {
+                                            existing.copy(
+                                                status = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status,
+                                                deliveredAt = msg.deliveredAt ?: existing.deliveredAt,
+                                                readAt = msg.readAt ?: existing.readAt
+                                            )
+                                        } else {
+                                            // Priority 2: Don't downgrade status (READ > DELIVERED > SENT)
+                                            val finalStatus = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status
+                                            msg.copy(
+                                                isFromUser = existing.isFromUser,
+                                                status = finalStatus,
+                                                deliveredAt = if (msg.deliveredAt != null) msg.deliveredAt else existing.deliveredAt,
+                                                readAt = if (msg.readAt != null) msg.readAt else existing.readAt,
+                                                replyToId = if (msg.replyToId.isNullOrBlank()) existing.replyToId else msg.replyToId, 
+                                                replyToText = if (msg.replyToText.isNullOrBlank()) existing.replyToText else msg.replyToText, 
+                                                replyToSender = if (msg.replyToSender.isNullOrBlank()) existing.replyToSender else msg.replyToSender
+                                            )
+                                        }
                                     } else msg
                                     chatRepository.insertMessage(final)
                                     if (!final.isFromUser && !isChatActive && final.status != MessageStatus.READ) newlyDetected = true
@@ -533,8 +622,20 @@ class NotesViewModel(
         }
     }
 
-    fun updateLocalMessageRead(message: ChatMessage) {
-        viewModelScope.launch { chatRepository.insertMessage(message.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis())) }
+    fun markMessagesAsRead() {
+        if (!isChatRegistered()) return
+        val roomId = getChatRoomId()
+        val username = getChatUsername()
+        viewModelScope.launch {
+            val unread = chatMessages.value.filter { !it.isFromUser && it.status.ordinal < MessageStatus.READ.ordinal }
+            if (unread.isNotEmpty()) {
+                val lastId = unread.last().firestoreDocumentName
+                SocketService.emitRead(roomId, username, lastId)
+                unread.forEach {
+                    chatRepository.insertMessage(it.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                }
+            }
+        }
     }
 
     fun deleteActiveNote() {
@@ -606,13 +707,21 @@ class NotesViewModel(
 
     fun deleteChatMessage(message: ChatMessage, forEveryone: Boolean) {
         viewModelScope.launch {
-            if (forEveryone) RailwayService.deleteMessage(message.firestoreDocumentName)
-            else {
+            if (forEveryone) {
+                // 1. Update locally first
+                val updated = message.copy(messageText = "This message was deleted", isDeleted = true, imagePath = null)
+                chatRepository.insertMessage(updated)
+                
+                // 2. Then notify server
+                backgroundScope.launch {
+                    RailwayService.deleteMessage(message.firestoreDocumentName)
+                }
+            } else {
                 val currentDeleted = prefs.getStringSet("deleted_for_me", mutableSetOf())?.toMutableSet() ?: mutableSetOf()
                 currentDeleted.add(message.firestoreDocumentName)
                 prefs.edit().putStringSet("deleted_for_me", currentDeleted).apply()
+                chatRepository.deleteMessageByDocName(message.firestoreDocumentName)
             }
-            chatRepository.deleteMessageByDocName(message.firestoreDocumentName)
         }
     }
 

@@ -15,6 +15,7 @@ object SocketService {
 
     interface SocketListener {
         fun onMessageReceived(msg: ChatMessage)
+        fun onMessageEdited(msg: ChatMessage)
         fun onMessageDeleted(id: String)
         fun onRoomCleared()
         fun onStatusUpdate(data: JSONObject)
@@ -62,6 +63,12 @@ object SocketService {
                 val data = args[0] as JSONObject
                 val msg = parseMessage(data, username)
                 this.listener?.onMessageReceived(msg)
+            }
+
+            socket?.on("message:edit") { args ->
+                val data = args[0] as JSONObject
+                val msg = parseMessage(data, username)
+                this.listener?.onMessageEdited(msg)
             }
 
             socket?.on("message:deleted") { args ->
@@ -178,6 +185,8 @@ object SocketService {
         val sender = obj.optString("sender", "User")
         val id = obj.optString("id", "")
         val imageB64 = obj.optString("imageB64", "")
+        val statusStr = obj.optString("status", "SENT")
+        val status = try { MessageStatus.valueOf(statusStr.uppercase(java.util.Locale.US)) } catch (e: Exception) { MessageStatus.SENT }
         
         return ChatMessage(
             firestoreDocumentName = id,
@@ -186,10 +195,12 @@ object SocketService {
             isFromUser = sender.equals(localUsername, ignoreCase = true),
             sender = sender,
             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
-            status = MessageStatus.SENT,
-            replyToId = obj.optString("replyToId", null),
-            replyToText = obj.optString("replyToText", null),
-            replyToSender = obj.optString("replyToSender", null)
+            status = status,
+            replyToId = if (obj.isNull("replyToId")) null else obj.optString("replyToId", null),
+            replyToText = if (obj.isNull("replyToText")) null else obj.optString("replyToText", null),
+            replyToSender = if (obj.isNull("replyToSender")) null else obj.optString("replyToSender", null),
+            isEdited = obj.optBoolean("isEdited", false),
+            isDeleted = obj.optBoolean("isDeleted", false)
         )
     }
 }

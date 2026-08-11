@@ -103,8 +103,6 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
         it.title.contains(searchQuery, ignoreCase = true) || it.content.contains(searchQuery, ignoreCase = true)
     }
 
-    val scrollState = rememberScrollState()
-
     Scaffold(
         topBar = {
             Surface(
@@ -161,12 +159,11 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        if (hasNewMessages) Icons.Filled.NotificationsActive else Icons.Outlined.Lightbulb,
+                                        Icons.Default.AccountCircle,
                                         null,
-                                        tint = if (isPressing) Color(0xFFFFD700) 
-                                               else if (hasNewMessages) Color.Red 
+                                        tint = if (hasNewMessages) Color.Red 
                                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
@@ -599,6 +596,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     }
     
     var showAttachmentMenu by remember { mutableStateOf(false) }
+    var showEmojiPicker by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
     var inputText by remember { mutableStateOf(draft) }
     val listState = rememberLazyListState()
@@ -606,7 +604,13 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
 
     LaunchedEffect(Unit) { if (inputText.isEmpty() && draft.isNotEmpty()) inputText = draft }
     LaunchedEffect(inputText) { viewModel.updateChatInputDraft(inputText); viewModel.setLocalTyping(inputText.isNotEmpty()) }
-    LaunchedEffect(messages.size, isKeyboardOpen) { if (messages.isNotEmpty()) { if (isKeyboardOpen) delay(300); listState.animateScrollToItem(Int.MAX_VALUE) } }
+    LaunchedEffect(messages.size, isKeyboardOpen) { 
+        if (messages.isNotEmpty()) { 
+            if (isKeyboardOpen) delay(300)
+            listState.animateScrollToItem(Int.MAX_VALUE) 
+            viewModel.markMessagesAsRead()
+        } 
+    }
     
     // When editing starts, populate text field
     LaunchedEffect(editingMessage) {
@@ -718,7 +722,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                 contentDescription = null, 
                 modifier = Modifier.fillMaxSize(), 
                 contentScale = ContentScale.Crop, 
-                alpha = if (isDark) 0.15f else 0.08f,
+                alpha = if (isDark) 0.3f else 0.2f,
                 colorFilter = if (isDark) androidx.compose.ui.graphics.ColorFilter.tint(Color.Black, androidx.compose.ui.graphics.BlendMode.Darken) else null
             )
             Column(modifier = Modifier.fillMaxSize()) {
@@ -728,9 +732,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                         
                         LaunchedEffect(swipableState.currentValue) {
                             if (swipableState.currentValue == SwipeToDismissBoxValue.StartToEnd) {
-                                if (msg.isFromUser) {
-                                    viewModel.startEditingMessage(msg)
-                                }
+                                viewModel.onReplyToMessage(msg)
                                 swipableState.snapTo(SwipeToDismissBoxValue.Settled)
                             }
                         }
@@ -744,10 +746,10 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                         .padding(horizontal = 16.dp),
                                     contentAlignment = Alignment.CenterStart
                                 ) {
-                                    if (swipableState.dismissDirection == SwipeToDismissBoxValue.StartToEnd && msg.isFromUser) {
+                                    if (swipableState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) {
                                         Icon(
-                                            Icons.Default.Edit,
-                                            contentDescription = "Edit",
+                                            Icons.AutoMirrored.Filled.Reply,
+                                            contentDescription = "Reply",
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.scale(if (swipableState.progress > 0.5f) 1.2f else 1f)
                                         )
@@ -755,14 +757,18 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 }
                             },
                             enableDismissFromEndToStart = false,
-                            enableDismissFromStartToEnd = msg.isFromUser
+                            enableDismissFromStartToEnd = true
                         ) {
                             ChatBubble(
                                 message = msg, 
                                 viewModel = viewModel, 
                                 textStyle = chatTextStyle, 
                                 onImageClick = { previewImageUri = it },
-                                onClick = { viewModel.onReplyToMessage(msg) }
+                                onClick = { 
+                                    if (msg.isFromUser) {
+                                        viewModel.startEditingMessage(msg)
+                                    }
+                                }
                             ) 
                         }
                     }
@@ -906,12 +912,14 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             shape = RoundedCornerShape(28.dp),
                             placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
                             leadingIcon = {
-                                Icon(
-                                    Icons.Outlined.SentimentSatisfied,
-                                    null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(24.dp)
-                                )
+                                IconButton(onClick = { showEmojiPicker = true }) {
+                                    Icon(
+                                        Icons.Outlined.SentimentSatisfied,
+                                        null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             },
                             textStyle = chatTextStyle,
                             colors = TextFieldDefaults.colors(
@@ -949,8 +957,86 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
             }
         }
     }
+
+    if (showEmojiPicker) {
+        EmojiPickerBottomSheet(
+            onEmojiSelected = { emoji ->
+                inputText += emoji
+            },
+            onDismiss = { showEmojiPicker = false }
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EmojiPickerBottomSheet(onEmojiSelected: (String) -> Unit, onDismiss: () -> Unit) {
+    val sheetState = rememberModalBottomSheetState()
+    val emojis = listOf(
+        "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "😊", "😇", 
+        "🙂", "🙃", "😉", "😌", "😍", "🥰", "😘", "😗", "😙", "😚", 
+        "😋", "😛", "😝", "😜", "🤪", "🤨", "🧐", "🤓", "😎", "🤩", 
+        "🥳", "😏", "😒", "😞", "😔", "😟", "😕", "🙁", "☹️", "😣", 
+        "😖", "😫", "😩", "🥺", "😢", "😭", "😤", "😠", "😡", "🤬", 
+        "🤯", "😳", "🥵", "🥶", "😱", "😨", "😰", "😥", "😓", "🤗", 
+        "🤔", "🤭", "🤫", "🤥", "😶", "😐", "😑", "😬", "🙄", "😯", 
+        "😦", "😧", "😮", "😲", "🥱", "😴", "🤤", "😪", "😵", "🤐", 
+        "🥴", "🤢", "🤮", "🤧", "😷", "🤒", "🤕", "🤑", "🤠", "😈", 
+        "👿", "👹", "👺", "🤡", "👻", "💀", "☠️", "👽", "👾", "🤖", 
+        "🎃", "😺", "😸", "😹", "😻", "😼", "😽", "🙀", "😿", "😾",
+        "👋", "🤚", "🖐", "✋", "🖖", "👌", "🤏", "✌️", "🤞", "🤟", 
+        "🤘", "🤙", "👈", "👉", "👆", "🖕", "👇", "☝️", "👍", "👎", 
+        "✊", "👊", "🤛", "🤜", "👏", "🙌", "👐", "🤲", "🤲", "🤝", 
+        "🙏", "✍️", "💅", "🤳", "💪", "🦾", "🦵", "🦿", "🦶", "👂", 
+        "🦻", "👃", "🧠", "🦷", "🦴", "👀", "👁", "👅", "👄", "💋", 
+        "🩸", "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "🤎", 
+        "💔", "❣️", "💕", "💞", "💓", "💗", "💖", "💘", "💝", "💟", 
+        "☮️", "✝️", "☪️", "🕉", "☸️", "✡️", "🔯", "🕎", "☯️", "☦️", 
+        "🛐", "⛎", "♈️", "♉️", "♊️", "♋️", "♌️", "♍️", "♎️", "♏️", 
+        "♐️", "♑️", "♒️", "♓️", "🆔", "⚛️", "🉑", "☢️", "☣️", "📴", "📳"
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(300.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Select Emoji",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+            
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(48.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(emojis) { emoji ->
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { onEmojiSelected(emoji) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(emoji, fontSize = 24.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatBubble(
     message: ChatMessage, 
@@ -960,21 +1046,52 @@ fun ChatBubble(
     onClick: () -> Unit
 ) {
     val alignment = if (message.isFromUser) Alignment.End else Alignment.Start
-    val containerColor = if (message.isFromUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-    val contentColor = if (message.isFromUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val containerColor = Color(0xFF333333) // Dark Gray for all
+    val contentColor = Color.White // White text for readability on dark gray
     val bubbleShape = if (message.isFromUser) RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 4.dp)
+    
+    val isDeleted = message.isDeleted
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Delete Message?") },
+            text = { Text("Choose a deletion option.") },
+            confirmButton = {
+                TextButton(onClick = { 
+                    viewModel.deleteChatMessage(message, forEveryone = true)
+                    showDeleteDialog = false 
+                }) {
+                    Text("Delete for Everyone", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { 
+                    viewModel.deleteChatMessage(message, forEveryone = false)
+                    showDeleteDialog = false 
+                }) {
+                    Text("Delete for Me")
+                }
+            }
+        )
+    }
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = alignment) {
         Surface(
-            color = containerColor, 
+            color = if (isDeleted) containerColor.copy(alpha = 0.6f) else containerColor, 
             shape = bubbleShape, 
             shadowElevation = 1.dp,
-            modifier = Modifier.clickable { onClick() }
+            modifier = Modifier.combinedClickable(
+                enabled = !isDeleted,
+                onClick = { onClick() },
+                onLongClick = { showDeleteDialog = true }
+            )
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalAlignment = Alignment.Start) {
-                if (message.replyToText != null) {
+                if (message.replyToText != null && !isDeleted) {
                     Surface(
-                        color = (if (message.isFromUser) Color.White else Color.Black).copy(0.1f), 
+                        color = Color.White.copy(0.1f),
                         shape = RoundedCornerShape(8.dp), 
                         modifier = Modifier.padding(bottom = 6.dp).fillMaxWidth()
                     ) {
@@ -994,7 +1111,7 @@ fun ChatBubble(
                         }
                     }
                 }
-                if (message.imagePath != null) {
+                if (message.imagePath != null && !isDeleted) {
                     AsyncImage(
                         model = message.imagePath, 
                         contentDescription = null, 
@@ -1006,17 +1123,21 @@ fun ChatBubble(
                         contentScale = ContentScale.Fit
                     )
                 }
-                Text(message.messageText, style = textStyle, color = contentColor)
+                Text(
+                    text = if (isDeleted) "🚫 This message was deleted" else message.messageText, 
+                    style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic) else textStyle, 
+                    color = if (isDeleted) contentColor.copy(alpha = 0.5f) else contentColor
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
-                    if (message.isEdited) {
-                        Text("edited", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontStyle = FontStyle.Italic), color = contentColor.copy(alpha = 0.5f), modifier = Modifier.padding(end = 4.dp))
+                    if (message.isEdited && !isDeleted) {
+                        Text("edited", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontStyle = FontStyle.Italic, fontWeight = FontWeight.Light), color = contentColor.copy(alpha = 0.6f), modifier = Modifier.padding(end = 6.dp))
                     }
                     Text(SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(message.timestamp)), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = contentColor.copy(alpha = 0.7f))
-                    if (message.isFromUser) {
+                    if (message.isFromUser && !isDeleted) {
                         val icon = if (message.status == MessageStatus.READ) Icons.Default.DoneAll else if (message.status == MessageStatus.DELIVERED) Icons.Default.DoneAll else Icons.Default.Done
-                        val tint = if (message.status == MessageStatus.READ) Color(0xFF2196F3) else contentColor.copy(alpha = 0.5f)
-                        Icon(icon, null, modifier = Modifier.size(14.dp).padding(start = 4.dp), tint = tint)
+                        val tint = if (message.status == MessageStatus.READ) Color(0xFF00B0FF) else contentColor.copy(alpha = 0.5f)
+                        Icon(icon, null, modifier = Modifier.size(16.dp).padding(start = 4.dp), tint = tint)
                     }
                 }
             }
@@ -1125,4 +1246,3 @@ fun SettingsScreen(viewModel: NotesViewModel) {
         }
     }
 }
-

@@ -16,6 +16,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -75,29 +76,34 @@ object RailwayService {
                     val timestamp = obj.optLong("timestamp", obj.optLong("timestamp", 0L))
                     val id = obj.optRealString("id", "id") ?: UUID.randomUUID().toString()
                     val statusStr = obj.optRealString("status", "status") ?: "SENT"
-                    val status = try { MessageStatus.valueOf(statusStr) } catch (e: Exception) { MessageStatus.SENT }
+                    val status = try { MessageStatus.valueOf(statusStr.uppercase(Locale.US)) } catch (e: Exception) { MessageStatus.SENT }
 
                     val replyToId = obj.optRealString("replyToId", "replytoid") ?: if (!obj.isNull("reply_to_id")) obj.optString("reply_to_id") else null
                     val replyToText = obj.optRealString("replyToText", "replytotext") ?: if (!obj.isNull("reply_to_text")) obj.optString("reply_to_text") else null
                     val replyToSender = obj.optRealString("replyToSender", "replytosender") ?: if (!obj.isNull("reply_to_sender")) obj.optString("reply_to_sender") else null
                     
+                    val isEdited = obj.optBoolean("isEdited", false) || obj.optBoolean("is_edited", false)
+                    val isDeleted = obj.optBoolean("isDeleted", false) || obj.optBoolean("is_deleted", false)
+
                     var localImagePath: String? = null
-                    if (!imageB64.isNullOrEmpty()) {
+                    if (!imageB64.isNullOrEmpty() && !isDeleted) {
                         localImagePath = saveBase64ToCache(context, imageB64, id)
                     }
 
                     messagesList.add(
                         ChatMessage(
                             firestoreDocumentName = id,
-                            messageText = messageText,
-                            imagePath = localImagePath,
+                            messageText = if (isDeleted) "This message was deleted" else messageText,
+                            imagePath = if (isDeleted) null else localImagePath,
                             isFromUser = sender.equals(localUsername, ignoreCase = true),
                             sender = sender,
                             timestamp = timestamp,
                             status = status,
                             replyToId = if (replyToId == "null") null else replyToId,
                             replyToText = if (replyToText == "null") null else replyToText,
-                            replyToSender = if (replyToSender == "null") null else replyToSender
+                            replyToSender = if (replyToSender == "null") null else replyToSender,
+                            isEdited = isEdited,
+                            isDeleted = isDeleted
                         )
                     )
                 }
