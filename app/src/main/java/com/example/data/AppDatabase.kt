@@ -45,7 +45,7 @@ interface ChatDao {
     suspend fun clearAllMessages()
 }
 
-@Database(entities = [Note::class, ChatMessage::class], version = 10, exportSchema = false)
+@Database(entities = [Note::class, ChatMessage::class], version = 11, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun chatDao(): ChatDao

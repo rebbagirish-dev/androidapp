@@ -6,6 +6,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import android.media.MediaRecorder
+import android.media.MediaPlayer
 import com.example.BuildConfig
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -83,6 +85,23 @@ class NotesViewModel(
         private set
     var editingMessage = MutableStateFlow<ChatMessage?>(null)
         private set
+    var chatSearchQuery = MutableStateFlow("")
+        private set
+    var isRecording = MutableStateFlow(false)
+        private set
+    var isReviewingAudio = MutableStateFlow(false)
+        private set
+    var recordingDuration = MutableStateFlow(0L)
+        private set
+    
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var recordingTimerJob: Job? = null
+
+    val filteredChatMessages: StateFlow<List<ChatMessage>> = combine(chatMessages, chatSearchQuery) { msgs, query ->
+        if (query.isBlank()) msgs else msgs.filter { it.messageText.contains(query, ignoreCase = true) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     var isLaunchingExternalActivity = false
     val chatError = MutableStateFlow<String?>(null)
 
@@ -105,6 +124,11 @@ class NotesViewModel(
     val bulbLongPressSeconds = MutableStateFlow(prefs.getInt("bulb_long_press_seconds", 3))
     val stockUpdateIntervalMinutes = MutableStateFlow(prefs.getInt("stock_update_interval_minutes", 2))
     val chatInputDraft = MutableStateFlow(prefs.getString("chat_input_draft", "") ?: "")
+    val otherUserBubbleColor = MutableStateFlow(prefs.getLong("other_user_bubble_color", 0xFF333333L))
+    val chatWallpaper = MutableStateFlow(prefs.getInt("chat_wallpaper", 0)) // 0: Default, 1-3: Others
+    val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
+    val stealthNotificationsEnabled = MutableStateFlow(prefs.getBoolean("stealth_notifications_enabled", false))
+    val isDecoyMode = MutableStateFlow(false)
 
     private var draftSaveJob: Job? = null
     fun updateChatInputDraft(text: String) {
@@ -141,6 +165,187 @@ class NotesViewModel(
     fun updateStockUpdateIntervalMinutes(m: Int) {
         stockUpdateIntervalMinutes.value = m
         prefs.edit().putInt("stock_update_interval_minutes", m).apply()
+    }
+
+    fun updateOtherUserBubbleColor(color: Long) {
+        otherUserBubbleColor.value = color
+        prefs.edit().putLong("other_user_bubble_color", color).apply()
+    }
+
+    fun updateChatWallpaper(index: Int) {
+        chatWallpaper.value = index
+        prefs.edit().putInt("chat_wallpaper", index).apply()
+    }
+
+    fun updateOtherUserAlias(alias: String) {
+        otherUserAlias.value = alias
+        prefs.edit().putString("other_user_alias", alias).apply()
+    }
+
+    fun updateChatSearchQuery(query: String) {
+        chatSearchQuery.value = query
+    }
+
+    fun startRecording() {
+        if (isRecording.value) return // Prevent multiple recordings
+        
+        val context = getApplication<Application>().applicationContext
+        val audioDir = File(context.filesDir, "chat_audio")
+        if (!audioDir.exists()) audioDir.mkdirs()
+        
+        val file = File(audioDir, "rec_${System.currentTimeMillis()}.m4a")
+        recordingFile = file
+
+        try {
+            mediaRecorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION") MediaRecorder()
+            }.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(file.absolutePath)
+                prepare()
+                start()
+            }
+            isRecording.value = true
+            startRecordingTimer()
+            Log.d("AudioDebug", "Recording started successfully")
+        } catch (e: Exception) {
+            Log.e("NotesViewModel", "Recording failed to start", e)
+            isRecording.value = false
+            recordingFile = null
+        }
+    }
+
+    private fun startRecordingTimer() {
+        recordingTimerJob?.cancel()
+        recordingDuration.value = 0L
+        recordingTimerJob = viewModelScope.launch {
+            val start = System.currentTimeMillis()
+            while (isRecording.value) {
+                recordingDuration.value = System.currentTimeMillis() - start
+                delay(100)
+            }
+        }
+    }
+
+    fun stopRecording() {
+        if (!isRecording.value) return
+        
+        isRecording.value = false
+        recordingTimerJob?.cancel()
+
+        val duration = recordingDuration.value
+        Log.d("AudioDebug", "Stopping recording. Duration: $duration ms")
+
+        try {
+            mediaRecorder?.stop()
+        } catch (e: Exception) {
+            Log.e("AudioDebug", "MediaRecorder stop failed", e)
+        } finally {
+            mediaRecorder?.release()
+            mediaRecorder = null
+        }
+
+        if (recordingFile != null && recordingFile!!.exists() && duration > 500) {
+            isReviewingAudio.value = true
+        } else {
+            Log.d("AudioDebug", "Recording discarded: duration too short or file missing")
+            recordingFile?.delete()
+            recordingFile = null
+            recordingDuration.value = 0L
+        }
+    }
+
+    fun sendRecordedAudio() {
+        if (recordingFile != null && recordingFile!!.exists()) {
+            sendAudioMessage(recordingFile!!.absolutePath)
+        }
+        resetAudioState()
+    }
+
+    fun discardRecording() {
+        recordingFile?.delete()
+        resetAudioState()
+    }
+
+    private fun resetAudioState() {
+        isReviewingAudio.value = false
+        isRecording.value = false
+        recordingFile = null
+        recordingDuration.value = 0L
+    }
+
+    private fun sendAudioMessage(path: String) {
+        val username = getChatUsername()
+        val roomId = getChatRoomId()
+        val msgId = UUID.randomUUID().toString()
+        val localMsg = ChatMessage(
+            firestoreDocumentName = msgId,
+            messageText = "[Voice Message]",
+            audioPath = path,
+            isFromUser = true,
+            sender = username,
+            timestamp = System.currentTimeMillis(),
+            status = MessageStatus.SENT
+        )
+        viewModelScope.launch {
+            chatRepository.insertMessage(localMsg)
+            
+            backgroundScope.launch {
+                val audioB64 = encodeFileToBase64(path)
+                SocketService.sendAudioMessage(roomId, localMsg, audioB64) { success, _ ->
+                    if (!success) {
+                        viewModelScope.launch {
+                            chatRepository.insertMessage(localMsg.copy(status = MessageStatus.FAILED))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun addReaction(message: ChatMessage, emoji: String) {
+        viewModelScope.launch {
+            val currentReactions = JSONObject(message.reactions ?: "{}")
+            val username = getChatUsername()
+            currentReactions.put(username, emoji)
+            val updated = message.copy(reactions = currentReactions.toString())
+            chatRepository.insertMessage(updated)
+            
+            val roomId = getChatRoomId()
+            backgroundScope.launch {
+                SocketService.emitReaction(roomId, message.firestoreDocumentName, username, emoji)
+            }
+        }
+    }
+
+    private fun saveAudioBase64ToCache(base64: String, id: String): String? {
+        return try {
+            val context = getApplication<Application>().applicationContext
+            val file = File(context.filesDir, "chat_audio/rec_$id.m4a")
+            if (file.exists()) return file.absolutePath
+            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            file.parentFile?.mkdirs()
+            FileOutputStream(file).use { it.write(bytes) }
+            file.absolutePath
+        } catch (e: Exception) { null }
+    }
+
+    private fun encodeFileToBase64(path: String): String? {
+        return try {
+            val file = File(path)
+            val bytes = file.readBytes()
+            android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        } catch (e: Exception) { null }
+    }
+
+    fun toggleStealthNotifications() {
+        val n = !stealthNotificationsEnabled.value
+        stealthNotificationsEnabled.value = n
+        prefs.edit().putBoolean("stealth_notifications_enabled", n).apply()
     }
 
     fun getCameraImageUri(): Uri {
@@ -226,6 +431,7 @@ class NotesViewModel(
     }
 
     fun isPinSet(): Boolean = prefs.contains("chat_pin")
+    fun isDecoyPinSet(): Boolean = prefs.contains("decoy_pin")
 
     fun savePin(pin: String): Boolean {
         if (pin.length == 4 && pin.all { it.isDigit() }) {
@@ -235,10 +441,33 @@ class NotesViewModel(
         return false
     }
 
+    fun saveDecoyPin(pin: String): Boolean {
+        if (pin.length == 4 && pin.all { it.isDigit() }) {
+            prefs.edit().putString("decoy_pin", pin).apply()
+            return true
+        }
+        return false
+    }
+
     fun verifyPin(pin: String): Boolean {
-        val matches = prefs.getString("chat_pin", "") == pin
-        if (matches) onPinVerifiedOrSet()
-        return matches
+        val realPin = prefs.getString("chat_pin", "")
+        val decoyPin = prefs.getString("decoy_pin", "")
+        
+        return when (pin) {
+            realPin -> {
+                isDecoyMode.value = false
+                onPinVerifiedOrSet()
+                true
+            }
+            decoyPin -> {
+                if (!decoyPin.isNullOrBlank()) {
+                    isDecoyMode.value = true
+                    onPinVerifiedOrSet()
+                    true
+                } else false
+            }
+            else -> false
+        }
     }
 
     fun onPinVerifiedOrSet() {
@@ -299,31 +528,38 @@ class NotesViewModel(
         SocketService.connect(roomId, username, object : SocketService.SocketListener {
             override fun onMessageReceived(msg: ChatMessage) {
                 viewModelScope.launch {
-                    val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
+                    var processedMsg = msg
+                    if (msg.audioPath != null && !msg.isFromUser) {
+                        // Incoming voice message: audioPath is currently B64 string
+                        val savedPath = saveAudioBase64ToCache(msg.audioPath, msg.firestoreDocumentName)
+                        processedMsg = msg.copy(audioPath = savedPath)
+                    }
+
+                    val existing = chatRepository.getMessageByDocName(processedMsg.firestoreDocumentName)
                     val isChatActive = currentScreen.value is Screen.ChatView
                     
                     if (existing == null) {
-                        chatRepository.insertMessage(msg)
-                        SocketService.emitDelivered(msg.firestoreDocumentName, roomId)
+                        chatRepository.insertMessage(processedMsg)
+                        SocketService.emitDelivered(processedMsg.firestoreDocumentName, roomId)
                         
                         if (isChatActive) {
-                            SocketService.emitRead(roomId, username, msg.firestoreDocumentName)
-                            chatRepository.insertMessage(msg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                            SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
+                            chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
                         } else {
                             triggerNotification(getApplication())
                         }
                     } else {
                         // Priority check: Don't downgrade status
                         val currentStatusOrder = existing.status.ordinal
-                        val newStatusOrder = msg.status.ordinal
+                        val newStatusOrder = processedMsg.status.ordinal
                         
-                        if (newStatusOrder > currentStatusOrder || msg.isEdited || msg.isDeleted) {
-                            chatRepository.insertMessage(msg)
+                        if (newStatusOrder > currentStatusOrder || processedMsg.isEdited || processedMsg.isDeleted) {
+                            chatRepository.insertMessage(processedMsg)
                         }
                         
-                        if (isChatActive && msg.status != MessageStatus.READ && !msg.isFromUser) {
-                            SocketService.emitRead(roomId, username, msg.firestoreDocumentName)
-                            chatRepository.insertMessage(msg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                        if (isChatActive && processedMsg.status != MessageStatus.READ && !processedMsg.isFromUser) {
+                            SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
+                            chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
                         }
                     }
                 }
@@ -406,6 +642,19 @@ class NotesViewModel(
                     otherUserPresenceData.value = UserPresence(uId, isOnline, if (data.has("lastSeenAt")) data.getLong("lastSeenAt") else otherUserPresenceData.value?.lastSeenAt, isTyping)
                 }
             }
+            override fun onReactionReceived(data: JSONObject) {
+                viewModelScope.launch {
+                    val msgId = data.getString("messageId")
+                    val username = data.getString("username")
+                    val emoji = data.getString("emoji")
+                    chatRepository.getMessageByDocName(msgId)?.let { msg ->
+                        val currentReactions = JSONObject(msg.reactions ?: "{}")
+                        currentReactions.put(username, emoji)
+                        chatRepository.insertMessage(msg.copy(reactions = currentReactions.toString()))
+                    }
+                }
+            }
+
             override fun onConnect() {
                 isSyncing.value = false
                 SocketService.syncStatus(roomId, username, prefs.getLong("last_status_sync", 0L))

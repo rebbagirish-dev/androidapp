@@ -84,10 +84,17 @@ object RailwayService {
                     
                     val isEdited = obj.optBoolean("isEdited", false) || obj.optBoolean("is_edited", false)
                     val isDeleted = obj.optBoolean("isDeleted", false) || obj.optBoolean("is_deleted", false)
+                    val audioB64 = obj.optRealString("audioB64", "audiob64")
+                    val reactions = obj.optRealString("reactions", "reactions")
 
                     var localImagePath: String? = null
                     if (!imageB64.isNullOrEmpty() && !isDeleted) {
                         localImagePath = saveBase64ToCache(context, imageB64, id)
+                    }
+
+                    var localAudioPath: String? = null
+                    if (!audioB64.isNullOrEmpty() && !isDeleted) {
+                        localAudioPath = saveAudioToCache(context, audioB64, id)
                     }
 
                     messagesList.add(
@@ -95,6 +102,8 @@ object RailwayService {
                             firestoreDocumentName = id,
                             messageText = if (isDeleted) "This message was deleted" else messageText,
                             imagePath = if (isDeleted) null else localImagePath,
+                            audioPath = if (isDeleted) null else localAudioPath,
+                            reactions = reactions,
                             isFromUser = sender.equals(localUsername, ignoreCase = true),
                             sender = sender,
                             timestamp = timestamp,
@@ -113,6 +122,17 @@ object RailwayService {
             Log.e(TAG, "Fetch failed", e)
         }
         return@withContext messagesList
+    }
+
+    private fun saveAudioToCache(context: Context, base64: String, id: String): String? {
+        return try {
+            val file = File(context.filesDir, "chat_audio/rec_$id.m4a")
+            if (file.exists()) return file.absolutePath
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            file.parentFile?.mkdirs()
+            FileOutputStream(file).use { it.write(bytes) }
+            file.absolutePath
+        } catch (e: Exception) { null }
     }
 
     suspend fun sendMessage(

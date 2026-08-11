@@ -12,6 +12,8 @@ data class ChatMessage(
     @PrimaryKey val firestoreDocumentName: String,
     val messageText: String,
     val imagePath: String? = null,
+    val audioPath: String? = null,
+    val reactions: String? = null, // JSON string for reactions map
     val isFromUser: Boolean,
     val sender: String,
     val timestamp: Long = System.currentTimeMillis(),

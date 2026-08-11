@@ -5,18 +5,25 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
+import android.media.MediaPlayer
+import org.json.JSONObject
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -559,12 +566,49 @@ fun PinKeyButton(key: String, onClick: () -> Unit) {
 }
 
 
+@Composable
+fun TypingIndicator() {
+    val infiniteTransition = rememberInfiniteTransition(label = "typing")
+    val dotAlpha1 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(600), repeatMode = RepeatMode.Reverse),
+        label = "dot1"
+    )
+    val dotAlpha2 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(600, delayMillis = 200), repeatMode = RepeatMode.Reverse),
+        label = "dot2"
+    )
+    val dotAlpha3 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(animation = tween(600, delayMillis = 400), repeatMode = RepeatMode.Reverse),
+        label = "dot3"
+    )
+
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("typing", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.width(2.dp))
+        Box(Modifier.size(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = dotAlpha1)))
+        Spacer(Modifier.width(2.dp))
+        Box(Modifier.size(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = dotAlpha2)))
+        Spacer(Modifier.width(2.dp))
+        Box(Modifier.size(3.dp).clip(CircleShape).background(MaterialTheme.colorScheme.secondary.copy(alpha = dotAlpha3)))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatViewScreen(viewModel: NotesViewModel) {
-    val messages by viewModel.chatMessages.collectAsStateWithLifecycle()
+    val messages by viewModel.filteredChatMessages.collectAsStateWithLifecycle()
     val presence by viewModel.otherUserPresenceData.collectAsStateWithLifecycle()
+    val isDecoyMode by viewModel.isDecoyMode.collectAsStateWithLifecycle()
+    val otherUserAlias by viewModel.otherUserAlias.collectAsStateWithLifecycle()
+    val wallpaperIndex by viewModel.chatWallpaper.collectAsStateWithLifecycle()
     val draft by viewModel.chatInputDraft.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.chatSearchQuery.collectAsStateWithLifecycle()
+    val isRecording by viewModel.isRecording.collectAsStateWithLifecycle()
+    val isReviewing by viewModel.isReviewingAudio.collectAsStateWithLifecycle()
+    val recordingDuration by viewModel.recordingDuration.collectAsStateWithLifecycle()
     val chatFontSize by viewModel.chatFontSize.collectAsStateWithLifecycle()
     val chatIsBold by viewModel.chatIsBold.collectAsStateWithLifecycle()
     val chatIsItalic by viewModel.chatIsItalic.collectAsStateWithLifecycle()
@@ -572,6 +616,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     val editingMessage by viewModel.editingMessage.collectAsStateWithLifecycle()
     val replyingToMessage by viewModel.replyingToMessage.collectAsStateWithLifecycle()
     
+    var isSearchVisible by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let { viewModel.handleSelectedImageUri(it) }
@@ -678,56 +723,100 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
         modifier = Modifier.imePadding().navigationBarsPadding(),
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(presence?.userId?.uppercase() ?: "Team Discussion", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        if (presence != null) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                val statusText = when {
-                                    presence!!.isTyping -> "typing..."
-                                    presence!!.isOnline -> "Online"
-                                    presence!!.lastSeenAt != null -> {
-                                        val date = Date(presence!!.lastSeenAt!!)
-                                        val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date) == SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
-                                        val format = if (sameDay) "hh:mm a" else "MMM d, hh:mm a"
-                                        "Last seen at ${SimpleDateFormat(format, Locale.getDefault()).format(date)}"
+            Column {
+                CenterAlignedTopAppBar(
+                    title = {
+                        val displayName = when {
+                            isDecoyMode -> "Team Discussion"
+                            otherUserAlias.isNotBlank() -> otherUserAlias
+                            else -> presence?.userId?.uppercase() ?: "Team Discussion"
+                        }
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(displayName, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            if (presence != null && !isDecoyMode) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    val statusText = when {
+                                        presence!!.isTyping -> "" // Handled by TypingIndicator below
+                                        presence!!.isOnline -> "Online"
+                                        presence!!.lastSeenAt != null -> {
+                                            val date = Date(presence!!.lastSeenAt!!)
+                                            val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date) == SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+                                            val format = if (sameDay) "hh:mm a" else "MMM d, hh:mm a"
+                                            "Last seen at ${SimpleDateFormat(format, Locale.getDefault()).format(date)}"
+                                        }
+                                        else -> "offline"
                                     }
-                                    else -> "offline"
+                                    if (presence!!.isTyping) {
+                                        TypingIndicator()
+                                    } else {
+                                        Text(statusText, style = MaterialTheme.typography.bodySmall, color = if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray)
+                                    }
                                 }
-                                Text(statusText, style = MaterialTheme.typography.bodySmall, color = if (presence!!.isTyping) MaterialTheme.colorScheme.secondary else if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray)
                             }
                         }
+                    },
+                    navigationIcon = { IconButton(onClick = { viewModel.navigateToNotesList() }) { Icon(Icons.AutoMirrored.Default.ArrowBack, null) } },
+                    actions = { 
+                        IconButton(onClick = { isSearchVisible = !isSearchVisible }) {
+                            Icon(if (isSearchVisible) Icons.Default.Close else Icons.Default.Search, "Search")
+                        }
+                        IconButton(onClick = { viewModel.navigateToSettings() }) { 
+                            Icon(Icons.Default.Settings, "Settings") 
+                        }
+                        IconButton(onClick = { viewModel.clearChatHistory() }) { 
+                            Icon(Icons.Default.DeleteSweep, "Clear History") 
+                        } 
+                    },
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+                )
+                if (isSearchVisible && !isDecoyMode) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { viewModel.updateChatSearchQuery(it) },
+                            placeholder = { Text("Search messages...") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
+                            leadingIcon = { Icon(Icons.Default.Search, null) },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateChatSearchQuery("") }) {
+                                        Icon(Icons.Default.Clear, null)
+                                    }
+                                }
+                            }
+                        )
                     }
-                },
-                navigationIcon = { IconButton(onClick = { viewModel.navigateToNotesList() }) { Icon(Icons.AutoMirrored.Default.ArrowBack, null) } },
-                actions = { 
-                    IconButton(onClick = { viewModel.navigateToSettings() }) { 
-                        Icon(Icons.Default.Settings, "Settings") 
-                    }
-                    IconButton(onClick = { viewModel.clearChatHistory() }) { 
-                        Icon(Icons.Default.DeleteSweep, "Clear History") 
-                    } 
-                },
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
-            )
+                }
+            }
         }
     ) { p ->
         Box(modifier = Modifier.fillMaxSize().padding(p)) {
             val isDark = isSystemInDarkTheme()
+            
             Image(
                 painter = painterResource(R.drawable.chat_bg), 
                 contentDescription = null, 
                 modifier = Modifier.fillMaxSize(), 
                 contentScale = ContentScale.Crop, 
                 alpha = if (isDark) 0.3f else 0.2f,
-                colorFilter = if (isDark) androidx.compose.ui.graphics.ColorFilter.tint(Color.Black, androidx.compose.ui.graphics.BlendMode.Darken) else null
+                colorFilter = when(wallpaperIndex) {
+                    1 -> androidx.compose.ui.graphics.ColorFilter.tint(Color(0xFFE3F2FD), androidx.compose.ui.graphics.BlendMode.Modulate) // Light Blue tint
+                    2 -> androidx.compose.ui.graphics.ColorFilter.tint(Color(0xFFF1F8E9), androidx.compose.ui.graphics.BlendMode.Modulate) // Light Green tint
+                    3 -> androidx.compose.ui.graphics.ColorFilter.tint(Color(0xFFF3E5F5), androidx.compose.ui.graphics.BlendMode.Modulate) // Light Purple tint
+                    else -> if (isDark) androidx.compose.ui.graphics.ColorFilter.tint(Color.Black, androidx.compose.ui.graphics.BlendMode.Darken) else null
+                }
             )
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
-                    items(messages, key = { it.firestoreDocumentName }) { msg -> 
+                    val visibleMessages = if (isDecoyMode) emptyList() else messages
+                    items(visibleMessages, key = { it.firestoreDocumentName }) { msg -> 
                         val swipableState = rememberSwipeToDismissBoxState()
                         
                         LaunchedEffect(swipableState.currentValue) {
@@ -872,85 +961,176 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                     shadowElevation = 8.dp,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                 ) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
-                        IconButton(
-                            onClick = { showAttachmentMenu = true },
-                            modifier = Modifier.padding(bottom = 4.dp)
+                    if (isRecording || isReviewing) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Outlined.AddPhotoAlternate, "Attach Image", tint = MaterialTheme.colorScheme.primary)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isRecording) Color.Red else Color.Gray)
+                                        .padding(4.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                val mins = (recordingDuration / 1000) / 60
+                                val secs = (recordingDuration / 1000) % 60
+                                Text(
+                                    String.format(Locale.getDefault(), "%02d:%02d", mins, secs),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(if (isRecording) "Recording..." else "Voice Ready", style = MaterialTheme.typography.bodyMedium)
+                            }
+                            
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                IconButton(onClick = { viewModel.discardRecording() }) {
+                                    Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                }
+                                if (isRecording) {
+                                    IconButton(onClick = { viewModel.stopRecording() }) {
+                                        Icon(Icons.Default.Stop, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                } else {
+                                    IconButton(onClick = { viewModel.sendRecordedAudio() }) {
+                                        Icon(Icons.AutoMirrored.Filled.Send, null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
                         }
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
+                            IconButton(
+                                onClick = { showAttachmentMenu = true },
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            ) {
+                                Icon(Icons.Outlined.AddPhotoAlternate, "Attach Image", tint = MaterialTheme.colorScheme.primary)
+                            }
 
-                        if (showAttachmentMenu) {
-                            AlertDialog(
-                                onDismissRequest = { showAttachmentMenu = false },
-                                title = { Text("Attach Photo") },
-                                text = { Text("Choose a source for your photo") },
-                                confirmButton = {
-                                    TextButton(onClick = { 
-                                        showAttachmentMenu = false
-                                        permissionLauncher.launch(android.Manifest.permission.CAMERA)
-                                    }) {
-                                        Text("Camera")
+                            if (showAttachmentMenu) {
+                                AlertDialog(
+                                    onDismissRequest = { showAttachmentMenu = false },
+                                    title = { Text("Attach Photo") },
+                                    text = { Text("Choose a source for your photo") },
+                                    confirmButton = {
+                                        TextButton(onClick = { 
+                                            showAttachmentMenu = false
+                                            permissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                        }) {
+                                            Text("Camera")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        TextButton(onClick = { 
+                                            viewModel.isLaunchingExternalActivity = true
+                                            imageLauncher.launch("image/*")
+                                            showAttachmentMenu = false 
+                                        }) {
+                                            Text("Gallery")
+                                        }
+                                    }
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                modifier = Modifier.weight(1f).padding(bottom = 4.dp),
+                                shape = RoundedCornerShape(28.dp),
+                                placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
+                                leadingIcon = {
+                                    IconButton(onClick = { showEmojiPicker = true }) {
+                                        Icon(
+                                            Icons.Outlined.SentimentSatisfied,
+                                            null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.size(24.dp)
+                                        )
                                     }
                                 },
-                                dismissButton = {
-                                    TextButton(onClick = { 
-                                        viewModel.isLaunchingExternalActivity = true
-                                        imageLauncher.launch("image/*")
-                                        showAttachmentMenu = false 
-                                    }) {
-                                        Text("Gallery")
-                                    }
-                                }
+                                textStyle = chatTextStyle,
+                                colors = TextFieldDefaults.colors(
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                ),
+                                maxLines = 5
                             )
-                        }
-
-                        OutlinedTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            modifier = Modifier.weight(1f).padding(bottom = 4.dp),
-                            shape = RoundedCornerShape(28.dp),
-                            placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
-                            leadingIcon = {
-                                IconButton(onClick = { showEmojiPicker = true }) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            
+                            if (inputText.isBlank() && selectedAttachment == null) {
+                                var hasMicPermission by remember { 
+                                    mutableStateOf(
+                                        androidx.core.content.ContextCompat.checkSelfPermission(
+                                            context, 
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                    ) 
+                                }
+                                val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { isGranted ->
+                                    hasMicPermission = isGranted
+                                    if (!isGranted) Toast.makeText(context, "Microphone permission required", Toast.LENGTH_SHORT).show()
+                                }
+                                
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasMicPermission) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant)
+                                        .pointerInput(Unit) { // Use Unit key to ensure listener isn't reset
+                                            awaitPointerEventScope {
+                                                while (true) {
+                                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                                    if (hasMicPermission) {
+                                                        viewModel.startRecording()
+                                                        // Wait for the release event explicitly
+                                                        val up = waitForUpOrCancellation()
+                                                        viewModel.stopRecording()
+                                                    } else {
+                                                        // If no permission, treat as a simple click
+                                                        waitForUpOrCancellation()
+                                                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
-                                        Icons.Outlined.SentimentSatisfied,
-                                        null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                        modifier = Modifier.size(24.dp)
+                                        Icons.Default.Mic, 
+                                        null, 
+                                        modifier = Modifier.size(20.dp),
+                                        tint = if (hasMicPermission) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                     )
                                 }
-                            },
-                            textStyle = chatTextStyle,
-                            colors = TextFieldDefaults.colors(
-                                focusedIndicatorColor = Color.Transparent,
-                                unfocusedIndicatorColor = Color.Transparent,
-                                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            ),
-                            maxLines = 5
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        FloatingActionButton(
-                            onClick = { 
-                                if (editingMessage != null) {
-                                    viewModel.updateChatMessage(editingMessage!!, inputText)
-                                    inputText = ""
-                                } else if (inputText.isNotBlank() || selectedAttachment != null) { 
-                                    viewModel.sendChatMessage(inputText)
-                                    inputText = "" 
-                                } 
-                            },
-                            modifier = Modifier.size(48.dp),
-                            shape = CircleShape,
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp)
-                        ) {
-                            Icon(
-                                if (editingMessage != null) Icons.Default.Check else Icons.AutoMirrored.Outlined.Send, 
-                                null, 
-                                modifier = Modifier.size(20.dp)
-                            )
+                            } else {
+                                FloatingActionButton(
+                                    onClick = { 
+                                        if (editingMessage != null) {
+                                            viewModel.updateChatMessage(editingMessage!!, inputText)
+                                            inputText = ""
+                                        } else if (inputText.isNotBlank() || selectedAttachment != null) { 
+                                            viewModel.sendChatMessage(inputText)
+                                            inputText = "" 
+                                        } 
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                    shape = CircleShape,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp)
+                                ) {
+                                    Icon(
+                                        if (editingMessage != null) Icons.Default.Check else Icons.AutoMirrored.Outlined.Send, 
+                                        null, 
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -968,7 +1148,73 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AudioPlayer(path: String, isDark: Boolean) {
+    var isPlaying by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(0f) }
+    var duration by remember { mutableStateOf(1) }
+    val mediaPlayer = remember { android.media.MediaPlayer() }
+
+    DisposableEffect(path) {
+        try {
+            mediaPlayer.setDataSource(path)
+            mediaPlayer.prepare()
+            duration = mediaPlayer.duration
+            mediaPlayer.setOnCompletionListener { isPlaying = false; progress = 0f }
+        } catch (e: Exception) {}
+        onDispose { mediaPlayer.release() }
+    }
+
+    LaunchedEffect(isPlaying) {
+        if (isPlaying) {
+            while (isPlaying) {
+                progress = mediaPlayer.currentPosition.toFloat() / duration
+                delay(100)
+            }
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .background(if (isDark) Color.White.copy(0.1f) else Color.Black.copy(0.05f), RoundedCornerShape(12.dp))
+            .padding(8.dp)
+    ) {
+        IconButton(onClick = {
+            if (isPlaying) {
+                mediaPlayer.pause()
+                isPlaying = false
+            } else {
+                mediaPlayer.start()
+                isPlaying = true
+            }
+        }) {
+            Icon(
+                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                null,
+                tint = if (isDark) Color.White else Color.Black
+            )
+        }
+        
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.weight(1f).height(4.dp),
+            color = if (isDark) Color.White else Color.Black,
+            trackColor = if (isDark) Color.White.copy(0.2f) else Color.Black.copy(0.1f)
+        )
+        
+        Text(
+            String.format(Locale.getDefault(), "%02d:%02d", (duration / 1000) / 60, (duration / 1000) % 60),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (isDark) Color.White.copy(0.7f) else Color.Black.copy(0.7f),
+            modifier = Modifier.padding(start = 8.dp)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun EmojiPickerBottomSheet(onEmojiSelected: (String) -> Unit, onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState()
@@ -1045,13 +1291,80 @@ fun ChatBubble(
     onImageClick: (String) -> Unit,
     onClick: () -> Unit
 ) {
+    val otherBubbleColorLong by viewModel.otherUserBubbleColor.collectAsStateWithLifecycle()
     val alignment = if (message.isFromUser) Alignment.End else Alignment.Start
-    val containerColor = Color(0xFF333333) // Dark Gray for all
-    val contentColor = Color.White // White text for readability on dark gray
+    val containerColor = if (message.isFromUser) Color(0xFF333333) else Color(otherBubbleColorLong)
+    val contentColor = Color.White // White text for readability on dark colors
     val bubbleShape = if (message.isFromUser) RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp) else RoundedCornerShape(20.dp, 20.dp, 20.dp, 4.dp)
     
     val isDeleted = message.isDeleted
+    var showActionMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+
+    if (showActionMenu) {
+        Dialog(onDismissRequest = { showActionMenu = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 8.dp
+            ) {
+                Column(modifier = Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    // Reaction Row
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { emoji ->
+                            Text(
+                                emoji,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { 
+                                        viewModel.addReaction(message, emoji)
+                                        showActionMenu = false
+                                    }
+                                    .padding(8.dp),
+                                fontSize = 24.sp
+                            )
+                        }
+                    }
+                    
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+                    
+                    // Action List
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        TextButton(
+                            onClick = { 
+                                showActionMenu = false
+                                showDeleteDialog = true 
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Delete Message", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        
+                        if (message.messageText.isNotBlank() && !isDeleted && message.audioPath == null) {
+                            val clipboardManager = LocalClipboardManager.current
+                            TextButton(
+                                onClick = { 
+                                    clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(message.messageText))
+                                    showActionMenu = false 
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.ContentCopy, null)
+                                    Spacer(Modifier.width(12.dp))
+                                    Text("Copy Text")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     if (showDeleteDialog) {
         AlertDialog(
@@ -1085,7 +1398,7 @@ fun ChatBubble(
             modifier = Modifier.combinedClickable(
                 enabled = !isDeleted,
                 onClick = { onClick() },
-                onLongClick = { showDeleteDialog = true }
+                onLongClick = { showActionMenu = true }
             )
         ) {
             Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalAlignment = Alignment.Start) {
@@ -1123,11 +1436,43 @@ fun ChatBubble(
                         contentScale = ContentScale.Fit
                     )
                 }
+                if (message.audioPath != null && !isDeleted) {
+                    AudioPlayer(message.audioPath, true)
+                }
                 Text(
                     text = if (isDeleted) "🚫 This message was deleted" else message.messageText, 
                     style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic) else textStyle, 
                     color = if (isDeleted) contentColor.copy(alpha = 0.5f) else contentColor
                 )
+                
+                // Reaction Badges
+                if (message.reactions != null && !isDeleted) {
+                    val reactionsMap = try { JSONObject(message.reactions) } catch(e: Exception) { null }
+                    if (reactionsMap != null && reactionsMap.length() > 0) {
+                        Row(
+                            modifier = Modifier.padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val keys = reactionsMap.keys()
+                            while (keys.hasNext()) {
+                                val key = keys.next()
+                                val emoji = reactionsMap.getString(key)
+                                Surface(
+                                    color = Color.White.copy(0.2f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        emoji,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                     if (message.isEdited && !isDeleted) {
@@ -1162,6 +1507,7 @@ fun ChatRegistrationScreen(v: NotesViewModel) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: NotesViewModel) {
+    val context = LocalContext.current
     val chatFontSize by viewModel.chatFontSize.collectAsStateWithLifecycle()
     val chatIsBold by viewModel.chatIsBold.collectAsStateWithLifecycle()
     val chatIsItalic by viewModel.chatIsItalic.collectAsStateWithLifecycle()
@@ -1169,6 +1515,24 @@ fun SettingsScreen(viewModel: NotesViewModel) {
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val bulbSeconds by viewModel.bulbLongPressSeconds.collectAsStateWithLifecycle()
     val stockMinutes by viewModel.stockUpdateIntervalMinutes.collectAsStateWithLifecycle()
+    val otherBubbleColor by viewModel.otherUserBubbleColor.collectAsStateWithLifecycle()
+    val wallpaperIndex by viewModel.chatWallpaper.collectAsStateWithLifecycle()
+    val otherUserAlias by viewModel.otherUserAlias.collectAsStateWithLifecycle()
+    val stealthNotifications by viewModel.stealthNotificationsEnabled.collectAsStateWithLifecycle()
+
+    var aliasInput by remember { mutableStateOf(otherUserAlias) }
+    var decoyPinInput by remember { mutableStateOf("") }
+
+    val palette = listOf(
+        0xFF333333L, // Default Dark Gray
+        0xFF1E88E5L, // Blue
+        0xFF43A047L, // Green
+        0xFF8E24AAL, // Purple
+        0xFFD81B60L, // Pink
+        0xFFF4511EL, // Orange
+        0xFF00ACC1L, // Teal
+        0xFF5D4037L  // Brown
+    )
 
     Scaffold(
         topBar = {
@@ -1210,6 +1574,49 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             }
             
             Spacer(Modifier.height(24.dp))
+            Text("Bubble Colors", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            Text("Other User Bubble Color", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(12.dp))
+            
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                items(palette) { colorLong ->
+                    val isSelected = otherBubbleColor == colorLong
+                    Surface(
+                        onClick = { viewModel.updateOtherUserBubbleColor(colorLong) },
+                        modifier = Modifier.size(44.dp),
+                        shape = CircleShape,
+                        color = Color(colorLong),
+                        border = if (isSelected) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
+                        shadowElevation = if (isSelected) 4.dp else 0.dp
+                    ) {
+                        if (isSelected) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Text("Chat Wallpaper Tint", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                listOf("Default", "Blue", "Green", "Purple").forEachIndexed { index, name ->
+                    val isSelected = wallpaperIndex == index
+                    FilterChip(
+                        selected = isSelected,
+                        onClick = { viewModel.updateChatWallpaper(index) },
+                        label = { Text(name) }
+                    )
+                }
+            }
+            
+            Spacer(Modifier.height(24.dp))
             Text("Secure Access", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
 
@@ -1243,6 +1650,56 @@ fun SettingsScreen(viewModel: NotesViewModel) {
                 Text("Enable Notifications")
                 Switch(checked = notificationsEnabled, onCheckedChange = { viewModel.toggleNotifications() })
             }
+
+            if (notificationsEnabled) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Stealth Notifications")
+                    Switch(checked = stealthNotifications, onCheckedChange = { viewModel.toggleStealthNotifications() })
+                }
+                if (stealthNotifications) {
+                    Text(
+                        "Incoming messages will show as 'System Update' on lock screen.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            Text("Stealth & Personalization", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = aliasInput,
+                onValueChange = { aliasInput = it; viewModel.updateOtherUserAlias(it) },
+                label = { Text("Other User Nickname") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("e.g. Partner, Boss") }
+            )
+
+            Spacer(Modifier.height(16.dp))
+            Text("Decoy PIN (Opens empty chat)")
+            OutlinedTextField(
+                value = decoyPinInput,
+                onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) decoyPinInput = it },
+                label = { Text("Set 4-digit Decoy PIN") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                trailingIcon = {
+                    if (decoyPinInput.length == 4) {
+                        IconButton(onClick = { 
+                            if (viewModel.saveDecoyPin(decoyPinInput)) {
+                                Toast.makeText(context, "Decoy PIN Saved", Toast.LENGTH_SHORT).show()
+                                decoyPinInput = ""
+                            }
+                        }) {
+                            Icon(Icons.Default.Save, null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            )
         }
     }
 }

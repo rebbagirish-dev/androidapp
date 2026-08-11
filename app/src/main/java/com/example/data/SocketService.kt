@@ -22,6 +22,7 @@ object SocketService {
         fun onStatusSyncResponse(data: Any)
         fun onPresenceInitial(data: JSONArray)
         fun onPresenceUpdate(data: JSONObject)
+        fun onReactionReceived(data: JSONObject)
         fun onConnect()
         fun onDisconnect()
     }
@@ -96,6 +97,10 @@ object SocketService {
                 this.listener?.onPresenceUpdate(args[0] as JSONObject)
             }
 
+            socket?.on("message:reaction") { args ->
+                this.listener?.onReactionReceived(args[0] as JSONObject)
+            }
+
             socket?.connect()
         } catch (e: URISyntaxException) {
             Log.e(TAG, "Socket connect failed", e)
@@ -115,6 +120,7 @@ object SocketService {
             put("sender", msg.sender)
             put("messageText", msg.messageText)
             put("imageB64", imageB64)
+            put("audioB64", null)
             put("timestamp", msg.timestamp)
             put("replyToId", msg.replyToId)
             put("replyToText", msg.replyToText)
@@ -128,6 +134,36 @@ object SocketService {
             } else {
                 callback(true, null)
             }
+        })
+    }
+
+    fun sendAudioMessage(roomId: String, msg: ChatMessage, audioB64: String?, callback: (Boolean, String?) -> Unit) {
+        val json = JSONObject().apply {
+            put("id", msg.firestoreDocumentName)
+            put("roomId", roomId)
+            put("sender", msg.sender)
+            put("messageText", "[Voice Message]")
+            put("imageB64", null)
+            put("audioB64", audioB64)
+            put("timestamp", msg.timestamp)
+        }
+
+        socket?.emit("message:send", json, io.socket.client.Ack { args ->
+            val response = args[0] as JSONObject
+            if (response.has("error")) {
+                callback(false, response.getString("error"))
+            } else {
+                callback(true, null)
+            }
+        })
+    }
+
+    fun emitReaction(roomId: String, messageId: String, username: String, emoji: String) {
+        socket?.emit("message:reaction", JSONObject().apply {
+            put("roomId", roomId)
+            put("messageId", messageId)
+            put("username", username)
+            put("emoji", emoji)
         })
     }
 
@@ -185,6 +221,8 @@ object SocketService {
         val sender = obj.optString("sender", "User")
         val id = obj.optString("id", "")
         val imageB64 = obj.optString("imageB64", "")
+        val audioB64 = obj.optString("audioB64", "")
+        val reactions = obj.optString("reactions", null)
         val statusStr = obj.optString("status", "SENT")
         val status = try { MessageStatus.valueOf(statusStr.uppercase(java.util.Locale.US)) } catch (e: Exception) { MessageStatus.SENT }
         
@@ -192,6 +230,8 @@ object SocketService {
             firestoreDocumentName = id,
             messageText = obj.optString("messageText", ""),
             imagePath = if (imageB64.isNotEmpty()) imageB64 else null,
+            audioPath = if (audioB64.isNotEmpty()) audioB64 else null, // Note: This will be Base64 from server
+            reactions = reactions,
             isFromUser = sender.equals(localUsername, ignoreCase = true),
             sender = sender,
             timestamp = obj.optLong("timestamp", System.currentTimeMillis()),
