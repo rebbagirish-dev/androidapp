@@ -44,6 +44,8 @@ class NotesViewModel(
 
         fun triggerNotification(context: Context) {
             hasNewMessages.value = true
+            showSystemNotification(context)
+            
             if (notificationVibrateEnabled.value) {
                 try {
                     val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
@@ -62,7 +64,37 @@ class NotesViewModel(
             }
         }
 
-        fun clearUnreadCount() { hasNewMessages.value = false }
+        private fun showSystemNotification(context: Context) {
+            try {
+                val intent = android.content.Intent(context, com.example.MainActivity::class.java).apply {
+                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
+                }
+                val pendingIntent = android.app.PendingIntent.getActivity(
+                    context, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val builder = androidx.core.app.NotificationCompat.Builder(context, "chat_notifications")
+                    .setSmallIcon(com.example.R.drawable.ic_launcher_foreground)
+                    .setContentTitle("System Update")
+                    .setContentText("Check your latest thoughts and notes.")
+                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW) // Matches channel importance
+                    .setContentIntent(pendingIntent)
+                    .setAutoCancel(true)
+                    .setNumber(1)
+                    .setSilent(true) // Ensures no sound/vibration regardless of channel
+
+                val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                notificationManager.notify(1001, builder.build())
+            } catch (e: Exception) {}
+        }
+
+        fun clearUnreadCount(context: Context) { 
+            hasNewMessages.value = false 
+            try {
+                val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                notificationManager.cancel(1001) // Clears the stealth system notification
+            } catch (e: Exception) {}
+        }
     }
 
     // Notes state
@@ -98,9 +130,27 @@ class NotesViewModel(
     private var recordingFile: File? = null
     private var recordingTimerJob: Job? = null
 
-    val filteredChatMessages: StateFlow<List<ChatMessage>> = combine(chatMessages, chatSearchQuery) { msgs, query ->
-        if (query.isBlank()) msgs else msgs.filter { it.messageText.contains(query, ignoreCase = true) }
+    val filteredChatMessages: StateFlow<List<ChatMessage>> = chatMessages
+
+    val chatSearchIndices: StateFlow<List<Int>> = combine(chatMessages, chatSearchQuery) { msgs, query ->
+        if (query.isBlank()) emptyList()
+        else msgs.indices.filter { msgs[it].messageText.contains(query, ignoreCase = true) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    var currentSearchIndex = MutableStateFlow(-1)
+        private set
+
+    fun navigateSearch(forward: Boolean) {
+        val indices = chatSearchIndices.value
+        if (indices.isEmpty()) return
+        
+        val next = if (forward) {
+            (currentSearchIndex.value + 1) % indices.size
+        } else {
+            if (currentSearchIndex.value <= 0) indices.size - 1 else currentSearchIndex.value - 1
+        }
+        currentSearchIndex.value = next
+    }
 
     var isLaunchingExternalActivity = false
     val chatError = MutableStateFlow<String?>(null)
@@ -127,8 +177,8 @@ class NotesViewModel(
     val otherUserBubbleColor = MutableStateFlow(prefs.getLong("other_user_bubble_color", 0xFF333333L))
     val chatWallpaper = MutableStateFlow(prefs.getInt("chat_wallpaper", 0)) // 0: Default, 1-3: Others
     val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
-    val stealthNotificationsEnabled = MutableStateFlow(prefs.getBoolean("stealth_notifications_enabled", false))
     val isDecoyMode = MutableStateFlow(false)
+    private var lastRobustSyncTime = 0L
 
     private var draftSaveJob: Job? = null
     fun updateChatInputDraft(text: String) {
@@ -184,6 +234,7 @@ class NotesViewModel(
 
     fun updateChatSearchQuery(query: String) {
         chatSearchQuery.value = query
+        currentSearchIndex.value = if (query.isEmpty()) -1 else 0
     }
 
     fun startRecording() {
@@ -342,12 +393,6 @@ class NotesViewModel(
         } catch (e: Exception) { null }
     }
 
-    fun toggleStealthNotifications() {
-        val n = !stealthNotificationsEnabled.value
-        stealthNotificationsEnabled.value = n
-        prefs.edit().putBoolean("stealth_notifications_enabled", n).apply()
-    }
-
     fun getCameraImageUri(): Uri {
         val context = getApplication<Application>().applicationContext
         val directory = File(context.cacheDir, "camera_images")
@@ -421,12 +466,17 @@ class NotesViewModel(
 
     init {
         try {
+            if (prefs.getBoolean("bg_has_new_messages", false)) {
+                hasNewMessages.value = true
+                prefs.edit().putBoolean("bg_has_new_messages", false).apply()
+            }
             NotesViewModel.notificationsEnabled.value = prefs.getBoolean("notifications_enabled", true)
             NotesViewModel.notificationSoundEnabled.value = prefs.getBoolean("notification_sound_enabled", false)
             NotesViewModel.notificationVibrateEnabled.value = prefs.getBoolean("notification_vibrate_enabled", true)
             val chatImagesDir = File(application.filesDir, "chat_images")
             if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
             refreshSampleNote()
+            performRobustSync()
         } catch (e: Exception) {}
     }
 
@@ -471,7 +521,7 @@ class NotesViewModel(
     }
 
     fun onPinVerifiedOrSet() {
-        NotesViewModel.clearUnreadCount()
+        NotesViewModel.clearUnreadCount(getApplication())
         if (isChatRegistered()) {
             startPolling()
             startPresenceHeartbeat()
@@ -530,7 +580,6 @@ class NotesViewModel(
                 viewModelScope.launch {
                     var processedMsg = msg
                     if (msg.audioPath != null && !msg.isFromUser) {
-                        // Incoming voice message: audioPath is currently B64 string
                         val savedPath = saveAudioBase64ToCache(msg.audioPath, msg.firestoreDocumentName)
                         processedMsg = msg.copy(audioPath = savedPath)
                     }
@@ -540,16 +589,16 @@ class NotesViewModel(
                     
                     if (existing == null) {
                         chatRepository.insertMessage(processedMsg)
-                        SocketService.emitDelivered(processedMsg.firestoreDocumentName, roomId)
-                        
-                        if (isChatActive) {
-                            SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
-                            chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
-                        } else {
-                            triggerNotification(getApplication())
+                        if (!processedMsg.isFromUser) {
+                            SocketService.emitDelivered(processedMsg.firestoreDocumentName, roomId)
+                            if (isChatActive) {
+                                SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
+                                chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                            } else {
+                                triggerNotification(getApplication())
+                            }
                         }
                     } else {
-                        // Priority check: Don't downgrade status
                         val currentStatusOrder = existing.status.ordinal
                         val newStatusOrder = processedMsg.status.ordinal
                         
@@ -557,9 +606,15 @@ class NotesViewModel(
                             chatRepository.insertMessage(processedMsg)
                         }
                         
-                        if (isChatActive && processedMsg.status != MessageStatus.READ && !processedMsg.isFromUser) {
-                            SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
-                            chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                        // Ensure we report delivery/read if we haven't already
+                        if (!processedMsg.isFromUser) {
+                            if (existing.status == MessageStatus.SENT) {
+                                SocketService.emitDelivered(processedMsg.firestoreDocumentName, roomId)
+                            }
+                            if (isChatActive && existing.status.ordinal < MessageStatus.READ.ordinal) {
+                                SocketService.emitRead(roomId, username, processedMsg.firestoreDocumentName)
+                                chatRepository.insertMessage(processedMsg.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
+                            }
                         }
                     }
                 }
@@ -582,6 +637,7 @@ class NotesViewModel(
             override fun onRoomCleared() { viewModelScope.launch { chatRepository.clearAllMessages() } }
             override fun onStatusUpdate(data: JSONObject) {
                 viewModelScope.launch {
+                    prefs.edit().putLong("last_status_sync", System.currentTimeMillis()).apply()
                     if (data.optBoolean("batch")) {
                         val lastId = data.optString("lastMessageId")
                         val readAt = data.optLong("readAt")
@@ -608,6 +664,7 @@ class NotesViewModel(
             }
             override fun onStatusSyncResponse(data: Any) {
                 viewModelScope.launch {
+                    prefs.edit().putLong("last_status_sync", System.currentTimeMillis()).apply()
                     val arr = data as? JSONArray ?: return@launch
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
@@ -708,9 +765,14 @@ class NotesViewModel(
                                             )
                                         }
                                     } else msg
-                                    val updated = if (isChatActive && !final.isFromUser && final.status != MessageStatus.READ) {
-                                        RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.READ)
-                                        final.copy(status = MessageStatus.READ)
+                                    val updated = if (!final.isFromUser && final.status != MessageStatus.READ) {
+                                        if (isChatActive) {
+                                            RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.READ)
+                                            final.copy(status = MessageStatus.READ)
+                                        } else if (final.status == MessageStatus.SENT) {
+                                            RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.DELIVERED)
+                                            final.copy(status = MessageStatus.DELIVERED)
+                                        } else final
                                     } else final
                                     chatRepository.insertMessage(updated)
                                 }
@@ -746,8 +808,19 @@ class NotesViewModel(
                                             )
                                         }
                                     } else msg
-                                    chatRepository.insertMessage(final)
-                                    if (!final.isFromUser && !isChatActive && final.status != MessageStatus.READ) newlyDetected = true
+                                    
+                                    val updated = if (!final.isFromUser && final.status != MessageStatus.READ) {
+                                        if (isChatActive) {
+                                            RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.READ)
+                                            final.copy(status = MessageStatus.READ)
+                                        } else if (final.status == MessageStatus.SENT) {
+                                            RailwayService.updateMessageStatus(final.firestoreDocumentName, MessageStatus.DELIVERED)
+                                            final.copy(status = MessageStatus.DELIVERED)
+                                        } else final
+                                    } else final
+                                    
+                                    chatRepository.insertMessage(updated)
+                                    if (!updated.isFromUser && !isChatActive && updated.status != MessageStatus.READ) newlyDetected = true
                                 }
                             if (newlyDetected) triggerNotification(getApplication())
                             if (latest.isNotEmpty()) lastSuccessfulPoll = System.currentTimeMillis()
@@ -799,7 +872,62 @@ class NotesViewModel(
         SocketService.disconnect()
     }
 
-    fun navigateToNotesList() { activeNoteId.value = null; stopPolling(); currentScreen.value = Screen.NotesList }
+    fun navigateToNotesList() { 
+        activeNoteId.value = null
+        stopPolling()
+        currentScreen.value = Screen.NotesList
+        performRobustSync()
+    }
+
+    fun performRobustSync() {
+        if (!isChatRegistered()) return
+        
+        // Battery optimization: Only run robust sync if it hasn't run in the last 5 minutes
+        val now = System.currentTimeMillis()
+        if (now - lastRobustSyncTime < 300_000L) {
+            Log.d("SyncDebug", "Skipping robust sync - last run was less than 5 mins ago")
+            return
+        }
+        
+        backgroundScope.launch {
+            try {
+                isSyncing.value = true
+                val roomId = getChatRoomId()
+                val username = getChatUsername()
+                val locallyDeleted = prefs.getStringSet("deleted_for_me", emptySet()) ?: emptySet()
+                
+                // Fetch last 50 messages to check for gaps
+                val history = RailwayService.fetchMessages(getApplication(), roomId, username, 0, 50)
+                var newlyDetected = false
+                
+                history.filter { !locallyDeleted.contains(it.firestoreDocumentName) }
+                    .forEach { msg ->
+                        val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
+                        if (existing == null) {
+                            chatRepository.insertMessage(msg)
+                            if (!msg.isFromUser && msg.status != MessageStatus.READ) newlyDetected = true
+                        } else {
+                            // Reconcile if server has more advanced status or edits
+                            if (msg.status.ordinal > existing.status.ordinal || msg.isEdited || msg.isDeleted) {
+                                chatRepository.insertMessage(msg.copy(isFromUser = existing.isFromUser))
+                            }
+                        }
+                    }
+                
+                if (newlyDetected) triggerNotification(getApplication())
+                
+                // Also check for pending failed messages
+                retryFailedMessages()
+                
+                lastRobustSyncTime = System.currentTimeMillis()
+            } catch (e: Exception) {
+                Log.e("SyncDebug", "Robust sync failed", e)
+            } finally {
+                isSyncing.value = false
+            }
+        }
+    }
+
     fun navigateToNoteEdit(id: Int?) { activeNoteId.value = id; currentScreen.value = Screen.NoteEdit }
     fun navigateToSettings() { currentScreen.value = Screen.Settings }
     fun navigateToChat() {
@@ -883,6 +1011,7 @@ class NotesViewModel(
                 unread.forEach {
                     chatRepository.insertMessage(it.copy(status = MessageStatus.READ, readAt = System.currentTimeMillis()))
                 }
+                NotesViewModel.clearUnreadCount(getApplication())
             }
         }
     }
