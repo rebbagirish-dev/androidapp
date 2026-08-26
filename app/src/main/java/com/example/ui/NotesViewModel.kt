@@ -642,7 +642,17 @@ class NotesViewModel(
 
             override fun onMessageEdited(msg: ChatMessage) {
                 viewModelScope.launch {
-                    chatRepository.insertMessage(msg)
+                    if (msg.firestoreDocumentName.isBlank() || msg.messageText.isBlank()) return@launch
+                    val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
+                    if (existing != null) {
+                        // Merge the edit with existing message to preserve images/audio/etc.
+                        chatRepository.insertMessage(existing.copy(
+                            messageText = msg.messageText,
+                            isEdited = true
+                        ))
+                    } else {
+                        chatRepository.insertMessage(msg.copy(isEdited = true))
+                    }
                 }
             }
 
@@ -771,6 +781,11 @@ class NotesViewModel(
                                                 deliveredAt = msg.deliveredAt ?: existing.deliveredAt,
                                                 readAt = msg.readAt ?: existing.readAt
                                             )
+                                        } else if (existing.isEdited && msg.isEdited && msg.messageText.length < existing.messageText.length && msg.messageText.isBlank()) {
+                                            // Edge case: server has isEdited=true but sent blank text? Keep local.
+                                            existing.copy(
+                                                status = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status
+                                            )
                                         } else {
                                             // Priority 2: Don't downgrade status (READ > DELIVERED > SENT)
                                             val finalStatus = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status
@@ -813,6 +828,11 @@ class NotesViewModel(
                                                 status = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status,
                                                 deliveredAt = msg.deliveredAt ?: existing.deliveredAt,
                                                 readAt = msg.readAt ?: existing.readAt
+                                            )
+                                        } else if (existing.isEdited && msg.isEdited && msg.messageText.isBlank()) {
+                                            // Server says edited but text is blank? Keep local.
+                                            existing.copy(
+                                                status = if (msg.status.ordinal > existing.status.ordinal) msg.status else existing.status
                                             )
                                         } else {
                                             // Priority 2: Don't downgrade status (READ > DELIVERED > SENT)

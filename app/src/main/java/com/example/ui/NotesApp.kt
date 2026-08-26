@@ -742,7 +742,6 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     }
 
     val chatTextStyle = androidx.compose.ui.text.TextStyle(
-        color = MaterialTheme.colorScheme.onSurface,
         fontSize = chatFontSize.sp,
         fontWeight = if (chatIsBold) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (chatIsItalic) FontStyle.Italic else FontStyle.Normal
@@ -1193,7 +1192,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                         }
                                         if (handled) null else transferableContent
                                     },
-                                textStyle = chatTextStyle,
+                                textStyle = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 decorator = { innerTextField: @Composable () -> Unit ->
                                     OutlinedTextFieldDefaults.DecorationBox(
@@ -1626,11 +1625,13 @@ fun ChatBubble(
                     AudioPlayer(message.audioPath, true)
                 }
                 val displayedText = if (isDeleted) "🚫 This message was deleted" else message.messageText
+                val finalTextColor = if (isDeleted) contentColor.copy(alpha = 0.5f) else contentColor
+                
                 Text(
                     text = if (isDeleted || searchQuery.isBlank()) AnnotatedString(displayedText) 
                            else getAnnotatedString(displayedText, searchQuery, Color.Yellow.copy(alpha = 0.5f)),
-                    style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic) else textStyle, 
-                    color = if (isDeleted) contentColor.copy(alpha = 0.5f) else contentColor
+                    style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic, color = finalTextColor) 
+                           else textStyle.copy(color = finalTextColor)
                 )
                 
                 // Reaction Badges

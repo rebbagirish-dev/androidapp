@@ -204,6 +204,7 @@ object SocketService {
                 put("roomId", roomId)
                 put("messageId", message.firestoreDocumentName)
                 put("newText", message.messageText)
+                put("sender", message.sender)
             }
             socket?.emit("message:edit", json)
         } catch (e: Exception) {
@@ -219,7 +220,15 @@ object SocketService {
 
     private fun parseMessage(obj: JSONObject, localUsername: String): ChatMessage {
         val sender = obj.optString("sender", "User")
-        val id = obj.optString("id", "")
+        val id = if (obj.has("messageId")) obj.getString("messageId") else obj.optString("id", "")
+        
+        val messageText = when {
+            obj.has("newText") -> obj.getString("newText")
+            obj.has("messageText") -> obj.getString("messageText")
+            obj.has("messagetext") -> obj.getString("messagetext")
+            else -> ""
+        }
+        
         val imageB64 = obj.optString("imageB64", "")
         val audioB64 = obj.optString("audioB64", "")
         val reactions = obj.optString("reactions", null)
@@ -228,7 +237,7 @@ object SocketService {
         
         return ChatMessage(
             firestoreDocumentName = id,
-            messageText = obj.optString("messageText", ""),
+            messageText = messageText,
             imagePath = if (imageB64.isNotEmpty()) imageB64 else null,
             audioPath = if (audioB64.isNotEmpty()) audioB64 else null, // Note: This will be Base64 from server
             reactions = reactions,
