@@ -274,6 +274,10 @@ object RailwayService {
 
     private fun encodeImageToBase64(path: String): String? {
         return try {
+            if (path.endsWith(".gif", ignoreCase = true)) {
+                val bytes = File(path).readBytes()
+                return Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, options)
             var inSampleSize = 1

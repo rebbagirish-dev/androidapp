@@ -90,7 +90,7 @@ class MainActivity : FragmentActivity() {
             })
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock Private Chat")
+            .setTitle("Unlock Chat")
             .setSubtitle("Use biometric to access")
             .setNegativeButtonText("Use PIN")
             .build()

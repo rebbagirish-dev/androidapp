@@ -178,6 +178,7 @@ class NotesViewModel(
     val chatWallpaper = MutableStateFlow(prefs.getInt("chat_wallpaper", 0)) // 0: Default, 1-3: Others
     val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
     val isDecoyMode = MutableStateFlow(false)
+    val wordDictionary = MutableStateFlow<Map<String, Int>>(emptyMap())
     private var lastRobustSyncTime = 0L
 
     private var draftSaveJob: Job? = null
@@ -477,6 +478,25 @@ class NotesViewModel(
             if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
             refreshSampleNote()
             performRobustSync()
+            
+            // Build word dictionary from history
+            viewModelScope.launch(Dispatchers.Default) {
+                chatMessages.collect { messages ->
+                    val frequencyMap = mutableMapOf<String, Int>()
+                    messages.forEach { msg ->
+                        if (!msg.isDeleted) {
+                            val words = msg.messageText.split(Regex("\\s+"))
+                            words.forEach { word ->
+                                val clean = word.lowercase().filter { it.isLetterOrDigit() }
+                                if (clean.length > 2) {
+                                    frequencyMap[clean] = (frequencyMap[clean] ?: 0) + 1
+                                }
+                            }
+                        }
+                    }
+                    wordDictionary.value = frequencyMap
+                }
+            }
         } catch (e: Exception) {}
     }
 
@@ -900,6 +920,7 @@ class NotesViewModel(
                 val history = RailwayService.fetchMessages(getApplication(), roomId, username, 0, 50)
                 var newlyDetected = false
                 
+                // 1. Server to Local: Sync messages from server to local database
                 history.filter { !locallyDeleted.contains(it.firestoreDocumentName) }
                     .forEach { msg ->
                         val existing = chatRepository.getMessageByDocName(msg.firestoreDocumentName)
@@ -913,6 +934,35 @@ class NotesViewModel(
                             }
                         }
                     }
+                
+                // 2. Local to Server: Sync locally sent but unconfirmed messages to server
+                val localPending = chatMessages.value.filter { 
+                    it.isFromUser && (it.status == MessageStatus.SENT || it.status == MessageStatus.FAILED) 
+                }
+                
+                for (localMsg in localPending) {
+                    val age = System.currentTimeMillis() - localMsg.timestamp
+                    if (age < 30_000L) continue // Too recent, wait for normal flow
+                    
+                    val onServer = history.find { it.firestoreDocumentName == localMsg.firestoreDocumentName }
+                    if (onServer == null) {
+                        // Not on server, re-upload
+                        Log.d("SyncDebug", "Message missing from server, re-uploading: ${localMsg.firestoreDocumentName}")
+                        RailwayService.sendMessage(
+                            getApplication(), roomId, username,
+                            localMsg.messageText, localMsg.imagePath,
+                            localMsg.firestoreDocumentName,
+                            localMsg.replyToId, localMsg.replyToText, localMsg.replyToSender
+                        )
+                    } else if (onServer.status.ordinal > localMsg.status.ordinal) {
+                        // Already on server, update local status
+                        chatRepository.insertMessage(localMsg.copy(
+                            status = onServer.status,
+                            deliveredAt = onServer.deliveredAt,
+                            readAt = onServer.readAt
+                        ))
+                    }
+                }
                 
                 if (newlyDetected) triggerNotification(getApplication())
                 
@@ -1026,10 +1076,12 @@ class NotesViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val context = getApplication<Application>().applicationContext
+                val mimeType = context.contentResolver.getType(uri) ?: "image/jpeg"
+                val extension = if (mimeType.contains("gif", ignoreCase = true)) "gif" else "jpg"
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     val chatImagesDir = File(context.filesDir, "chat_images")
                     if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
-                    val file = File(chatImagesDir, "chat_img_${UUID.randomUUID()}.jpg")
+                    val file = File(chatImagesDir, "chat_img_${UUID.randomUUID()}.$extension")
                     FileOutputStream(file).use { input.copyTo(it) }
                     selectedAttachmentPath.value = file.absolutePath
                 }
@@ -1074,6 +1126,28 @@ class NotesViewModel(
 
     fun onReplyToMessage(message: ChatMessage) { replyingToMessage.value = message }
     fun cancelReply() { replyingToMessage.value = null }
+
+    fun getWordSuggestions(currentInput: String): List<String> {
+        if (currentInput.isBlank()) return emptyList()
+        val lastWord = currentInput.split(Regex("\\s+")).lastOrNull()?.lowercase() ?: ""
+        if (lastWord.length < 2) return emptyList()
+        
+        return wordDictionary.value.keys
+            .filter { it.startsWith(lastWord) && it != lastWord }
+            .sortedByDescending { wordDictionary.value[it] }
+            .take(5)
+            .map { it.lowercase(Locale.getDefault()) }
+    }
+
+    fun applyWordSuggestion(currentInput: String, suggestion: String): String {
+        val words = currentInput.split(Regex("\\s+")).toMutableList()
+        if (words.isNotEmpty()) {
+            words[words.size - 1] = suggestion
+        } else {
+            words.add(suggestion)
+        }
+        return words.joinToString(" ") + " "
+    }
 
     fun clearChatHistory() {
         viewModelScope.launch {

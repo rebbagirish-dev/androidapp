@@ -48,7 +48,10 @@ import androidx.compose.ui.platform.*
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.content.TransferableContent
+import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -421,7 +424,7 @@ fun ChatPinSetupScreen(v: NotesViewModel) {
     var firstPin by remember { mutableStateOf("") }
     
     val title = if (step == 1) "Create Chat PIN" else "Confirm PIN"
-    val subtitle = if (step == 1) "Choose a 4-digit code to secure your chats" else "Enter the code again to verify"
+    val subtitle = if (step == 1) "Choose a 4-digit code for your chats" else "Enter the code again to verify"
 
     PinPadLayout(
         title = title,
@@ -464,8 +467,8 @@ fun ChatPinEntryScreen(v: NotesViewModel) {
     val fingerprintEnabled by v.fingerprintEnabled.collectAsStateWithLifecycle()
 
     PinPadLayout(
-        title = "Secure Entry",
-        subtitle = "Enter your PIN to access private vault",
+        title = "Entry",
+        subtitle = "Enter your PIN to access vault",
         dotsCount = p.length,
         onKey = {
             if (p.length < 4) p += it
@@ -650,7 +653,7 @@ fun TypingIndicator() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatViewScreen(viewModel: NotesViewModel) {
     val messages by viewModel.filteredChatMessages.collectAsStateWithLifecycle()
@@ -700,12 +703,12 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showEmojiPicker by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
-    var inputText by remember { mutableStateOf(draft) }
+    var inputText by remember { mutableStateOf(TextFieldValue(draft)) }
     val listState = rememberLazyListState()
     val isKeyboardOpen = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
 
-    LaunchedEffect(Unit) { if (inputText.isEmpty() && draft.isNotEmpty()) inputText = draft }
-    LaunchedEffect(inputText) { viewModel.updateChatInputDraft(inputText); viewModel.setLocalTyping(inputText.isNotEmpty()) }
+    LaunchedEffect(Unit) { if (inputText.text.isEmpty() && draft.isNotEmpty()) inputText = TextFieldValue(draft, TextRange(draft.length)) }
+    LaunchedEffect(inputText.text) { viewModel.updateChatInputDraft(inputText.text); viewModel.setLocalTyping(inputText.text.isNotEmpty()) }
     val visibleMessages = if (isDecoyMode) emptyList() else messages
 
     LaunchedEffect(visibleMessages.size, isKeyboardOpen) { 
@@ -727,7 +730,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     // When editing starts, populate text field
     LaunchedEffect(editingMessage) {
         editingMessage?.let {
-            inputText = it.messageText
+            inputText = TextFieldValue(it.messageText, TextRange(it.messageText.length))
         }
     }
 
@@ -1032,7 +1035,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = { viewModel.cancelEditing(); inputText = "" }, modifier = Modifier.size(24.dp)) {
+                            IconButton(onClick = { viewModel.cancelEditing(); inputText = TextFieldValue("") }, modifier = Modifier.size(24.dp)) {
                                 Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -1070,7 +1073,27 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                     shadowElevation = 8.dp,
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                 ) {
-                    if (isRecording || isReviewing) {
+                    Column {
+                        val suggestions = viewModel.getWordSuggestions(inputText.text)
+                        if (suggestions.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                items(suggestions) { word ->
+                                    SuggestionChip(
+                                        onClick = { 
+                                            val newText = viewModel.applyWordSuggestion(inputText.text, word)
+                                            inputText = TextFieldValue(newText, TextRange(newText.length))
+                                        },
+                                        label = { Text(word) },
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isRecording || isReviewing) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(16.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1112,10 +1135,9 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             }
                         }
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
-                                onClick = { showAttachmentMenu = true },
-                                modifier = Modifier.padding(bottom = 4.dp)
+                                onClick = { showAttachmentMenu = true }
                             ) {
                                 Icon(Icons.Outlined.AddPhotoAlternate, "Attach Image", tint = MaterialTheme.colorScheme.primary)
                             }
@@ -1148,7 +1170,21 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             OutlinedTextField(
                                 value = inputText,
                                 onValueChange = { inputText = it },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .contentReceiver { transferableContent ->
+                                        val clipData = transferableContent.clipEntry.clipData
+                                        var handled = false
+                                        for (i in 0 until clipData.itemCount) {
+                                            val item = clipData.getItemAt(i)
+                                            val uri = item.uri
+                                            if (uri != null) {
+                                                viewModel.handleSelectedImageUri(uri)
+                                                handled = true
+                                            }
+                                        }
+                                        if (handled) null else transferableContent
+                                    },
                                 shape = RoundedCornerShape(28.dp),
                                 placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
                                 leadingIcon = {
@@ -1172,7 +1208,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             
-                            if (inputText.isBlank() && selectedAttachment == null) {
+                            if (inputText.text.isBlank() && selectedAttachment == null) {
                                 var hasMicPermission by remember { 
                                     mutableStateOf(
                                         androidx.core.content.ContextCompat.checkSelfPermission(
@@ -1189,6 +1225,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 Box(
                                     modifier = Modifier
                                         .size(48.dp)
+                                        .align(Alignment.CenterVertically)
                                         .clip(CircleShape)
                                         .background(if (hasMicPermission) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.surfaceVariant)
                                         .pointerInput(Unit) { // Use Unit key to ensure listener isn't reset
@@ -1221,14 +1258,14 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 FloatingActionButton(
                                     onClick = { 
                                         if (editingMessage != null) {
-                                            viewModel.updateChatMessage(editingMessage!!, inputText)
-                                            inputText = ""
-                                        } else if (inputText.isNotBlank() || selectedAttachment != null) { 
-                                            viewModel.sendChatMessage(inputText)
-                                            inputText = "" 
+                                            viewModel.updateChatMessage(editingMessage!!, inputText.text)
+                                            inputText = TextFieldValue("")
+                                        } else if (inputText.text.isNotBlank() || selectedAttachment != null) { 
+                                            viewModel.sendChatMessage(inputText.text)
+                                            inputText = TextFieldValue("") 
                                         } 
                                     },
-                                    modifier = Modifier.size(48.dp),
+                                    modifier = Modifier.size(48.dp).align(Alignment.CenterVertically),
                                     shape = CircleShape,
                                     containerColor = MaterialTheme.colorScheme.primary,
                                     elevation = FloatingActionButtonDefaults.elevation(0.dp, 0.dp)
@@ -1246,11 +1283,13 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
             }
         }
     }
+}
 
     if (showEmojiPicker) {
         EmojiPickerBottomSheet(
             onEmojiSelected = { emoji ->
-                inputText += emoji
+                val newText = inputText.text + emoji
+                inputText = TextFieldValue(newText, TextRange(newText.length))
             },
             onDismiss = { showEmojiPicker = false }
         )
@@ -1402,10 +1441,13 @@ fun ChatBubble(
     onClick: () -> Unit
 ) {
     val otherBubbleColorLong by viewModel.otherUserBubbleColor.collectAsStateWithLifecycle()
+    val isDark = isSystemInDarkTheme()
     val alignment = if (message.isFromUser) Alignment.End else Alignment.Start
     
-    val containerColor = if (message.isFromUser) MaterialTheme.colorScheme.primary else Color(otherBubbleColorLong)
-    val contentColor = if (message.isFromUser) MaterialTheme.colorScheme.onPrimary else Color.White
+    val containerColor = if (message.isFromUser) MaterialTheme.colorScheme.primary else Color(otherBubbleColorLong.toInt())
+    val contentColor = if (message.isFromUser) MaterialTheme.colorScheme.onPrimary 
+                      else if (otherBubbleColorLong == 0xFFE3F2FD || otherBubbleColorLong == 0xFFF1F8E9 || otherBubbleColorLong == 0xFFF3E5F5) Color.Black 
+                      else Color.White
     
     val bubbleShape = if (message.isFromUser) 
         RoundedCornerShape(24.dp, 24.dp, 4.dp, 24.dp) 
@@ -1618,10 +1660,140 @@ fun ChatBubble(
 fun ChatRegistrationScreen(v: NotesViewModel) {
     var u by remember { mutableStateOf("") }
     var r by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        OutlinedTextField(u, { u = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(r, { r = it }, label = { Text("Room ID") }, modifier = Modifier.fillMaxWidth())
-        Button(onClick = { if (u.isNotBlank() && r.isNotBlank()) v.saveChatRegistration(u, r, "", "") }, modifier = Modifier.padding(top = 16.dp)) { Text("Join Chat") }
+    val isDark = isSystemInDarkTheme()
+    
+    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        // Decorative background elements
+        Canvas(modifier = Modifier.fillMaxSize().alpha(0.1f)) {
+            drawCircle(
+                color = Color(0xFF6750A4),
+                radius = 400f,
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.1f, size.height * 0.1f)
+            )
+            drawCircle(
+                color = Color(0xFF006A60),
+                radius = 300f,
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.9f, size.height * 0.4f)
+            )
+            drawCircle(
+                color = Color(0xFFFF8B66),
+                radius = 500f,
+                center = androidx.compose.ui.geometry.Offset(size.width * 0.2f, size.height * 0.9f)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp)
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            // Icon section
+            Surface(
+                modifier = Modifier.size(120.dp),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Default.RocketLaunch, 
+                        null, 
+                        modifier = Modifier.size(60.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(32.dp))
+
+            Text(
+                "Lounge",
+                style = MaterialTheme.typography.displayMedium,
+                fontWeight = FontWeight.Black,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            
+            Text(
+                "Enter the room to begin your session",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.padding(top = 8.dp)
+            )
+
+            Spacer(Modifier.height(48.dp))
+
+            // Input Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(32.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            ) {
+                Column(modifier = Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    OutlinedTextField(
+                        value = u,
+                        onValueChange = { u = it },
+                        label = { Text("Agent Alias") },
+                        placeholder = { Text("e.g. Ghost, Viper") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        leadingIcon = { Icon(Icons.Default.Face, null) },
+                        singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent
+                        )
+                    )
+
+                    OutlinedTextField(
+                        value = r,
+                        onValueChange = { r = it },
+                        label = { Text("Vault ID") },
+                        placeholder = { Text("The secret room code") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        leadingIcon = { Icon(Icons.Default.VpnKey, null) },
+                        singleLine = true,
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(48.dp))
+
+            Button(
+                onClick = { if (u.isNotBlank() && r.isNotBlank()) v.saveChatRegistration(u, r, "", "") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+                shape = RoundedCornerShape(20.dp),
+                elevation = ButtonDefaults.buttonElevation(defaultElevation = 4.dp),
+                enabled = u.isNotBlank() && r.isNotBlank()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "Join Vault", 
+                        style = MaterialTheme.typography.titleLarge, 
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Icon(Icons.AutoMirrored.Default.ArrowForward, null)
+                }
+            }
+            
+            Spacer(Modifier.height(24.dp))
+            
+            Text(
+                "Everything you type stays within the vault.",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+            )
+        }
     }
 }
 
@@ -1709,7 +1881,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
                         onClick = { viewModel.updateOtherUserBubbleColor(colorLong) },
                         modifier = Modifier.size(44.dp),
                         shape = CircleShape,
-                        color = Color(colorLong),
+                        color = Color(colorLong.toInt()),
                         border = if (isSelected) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
                         shadowElevation = if (isSelected) 4.dp else 0.dp
                     ) {
@@ -1737,7 +1909,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             }
             
             Spacer(Modifier.height(24.dp))
-            Text("Secure Access", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Access", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
 
             Text("Bulb Long-Press: ${bulbSeconds}s")

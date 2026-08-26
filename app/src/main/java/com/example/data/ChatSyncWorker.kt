@@ -63,7 +63,7 @@ class ChatSyncWorker(
         val builder = NotificationCompat.Builder(applicationContext, "chat_notifications")
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("System Update")
-            .setContentText("You have new secure messages.")
+            .setContentText("You have new messages.")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
