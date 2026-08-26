@@ -68,7 +68,7 @@ object SocketService {
 
             socket?.on("message:edit") { args ->
                 val data = args[0] as JSONObject
-                val msg = parseMessage(data, username)
+                val msg = parseMessage(data, username).copy(isEdited = true)
                 this.listener?.onMessageEdited(msg)
             }
 

@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
@@ -49,9 +50,15 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.unit.*
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -703,12 +710,12 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     var showAttachmentMenu by remember { mutableStateOf(false) }
     var showEmojiPicker by remember { mutableStateOf(false) }
     var previewImageUri by remember { mutableStateOf<String?>(null) }
-    var inputText by remember { mutableStateOf(TextFieldValue(draft)) }
+    val inputText = rememberTextFieldState(draft)
     val listState = rememberLazyListState()
     val isKeyboardOpen = WindowInsets.ime.asPaddingValues().calculateBottomPadding() > 0.dp
 
-    LaunchedEffect(Unit) { if (inputText.text.isEmpty() && draft.isNotEmpty()) inputText = TextFieldValue(draft, TextRange(draft.length)) }
-    LaunchedEffect(inputText.text) { viewModel.updateChatInputDraft(inputText.text); viewModel.setLocalTyping(inputText.text.isNotEmpty()) }
+    LaunchedEffect(Unit) { if (inputText.text.isEmpty() && draft.isNotEmpty()) inputText.setTextAndPlaceCursorAtEnd(draft) }
+    LaunchedEffect(inputText.text) { viewModel.updateChatInputDraft(inputText.text.toString()); viewModel.setLocalTyping(inputText.text.isNotEmpty()) }
     val visibleMessages = if (isDecoyMode) emptyList() else messages
 
     LaunchedEffect(visibleMessages.size, isKeyboardOpen) { 
@@ -730,11 +737,12 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     // When editing starts, populate text field
     LaunchedEffect(editingMessage) {
         editingMessage?.let {
-            inputText = TextFieldValue(it.messageText, TextRange(it.messageText.length))
+            inputText.setTextAndPlaceCursorAtEnd(it.messageText)
         }
     }
 
     val chatTextStyle = androidx.compose.ui.text.TextStyle(
+        color = MaterialTheme.colorScheme.onSurface,
         fontSize = chatFontSize.sp,
         fontWeight = if (chatIsBold) FontWeight.Bold else FontWeight.Normal,
         fontStyle = if (chatIsItalic) FontStyle.Italic else FontStyle.Normal
@@ -1035,7 +1043,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
-                            IconButton(onClick = { viewModel.cancelEditing(); inputText = TextFieldValue("") }, modifier = Modifier.size(24.dp)) {
+                            IconButton(onClick = { viewModel.cancelEditing(); inputText.setTextAndPlaceCursorAtEnd("") }, modifier = Modifier.size(24.dp)) {
                                 Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
                             }
                         }
@@ -1074,7 +1082,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                 ) {
                     Column {
-                        val suggestions = viewModel.getWordSuggestions(inputText.text)
+                        val suggestions = viewModel.getWordSuggestions(inputText.text.toString())
                         if (suggestions.isNotEmpty()) {
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1083,8 +1091,9 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 items(suggestions) { word ->
                                     SuggestionChip(
                                         onClick = { 
-                                            val newText = viewModel.applyWordSuggestion(inputText.text, word)
-                                            inputText = TextFieldValue(newText, TextRange(newText.length))
+                                            val currentText = inputText.text.toString()
+                                            val newText = viewModel.applyWordSuggestion(currentText, word)
+                                            inputText.setTextAndPlaceCursorAtEnd(newText)
                                         },
                                         label = { Text(word) },
                                         shape = RoundedCornerShape(16.dp)
@@ -1167,9 +1176,8 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 )
                             }
 
-                            OutlinedTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
+                            BasicTextField(
+                                state = inputText,
                                 modifier = Modifier
                                     .weight(1f)
                                     .contentReceiver { transferableContent ->
@@ -1185,26 +1193,43 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                         }
                                         if (handled) null else transferableContent
                                     },
-                                shape = RoundedCornerShape(28.dp),
-                                placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
-                                leadingIcon = {
-                                    IconButton(onClick = { showEmojiPicker = true }) {
-                                        Icon(
-                                            Icons.Outlined.SentimentSatisfied,
-                                            null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                                            modifier = Modifier.size(24.dp)
-                                        )
-                                    }
-                                },
                                 textStyle = chatTextStyle,
-                                colors = TextFieldDefaults.colors(
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                ),
-                                maxLines = 5
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                decorator = { innerTextField: @Composable () -> Unit ->
+                                    OutlinedTextFieldDefaults.DecorationBox(
+                                        value = inputText.text.toString(),
+                                        innerTextField = innerTextField,
+                                        enabled = true,
+                                        singleLine = false,
+                                        visualTransformation = androidx.compose.ui.text.input.VisualTransformation.None,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        placeholder = { Text("Message", style = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))) },
+                                        leadingIcon = {
+                                            IconButton(onClick = { showEmojiPicker = true }) {
+                                                Icon(
+                                                    Icons.Outlined.SentimentSatisfied,
+                                                    null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                                    modifier = Modifier.size(24.dp)
+                                                )
+                                            }
+                                        },
+                                        container = {
+                                            OutlinedTextFieldDefaults.Container(
+                                                enabled = true,
+                                                isError = false,
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedBorderColor = Color.Transparent,
+                                                    unfocusedBorderColor = Color.Transparent,
+                                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                                ),
+                                                shape = RoundedCornerShape(28.dp),
+                                            )
+                                        }
+                                    )
+                                }
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             
@@ -1258,11 +1283,11 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 FloatingActionButton(
                                     onClick = { 
                                         if (editingMessage != null) {
-                                            viewModel.updateChatMessage(editingMessage!!, inputText.text)
-                                            inputText = TextFieldValue("")
+                                            viewModel.updateChatMessage(editingMessage!!, inputText.text.toString())
+                                            inputText.setTextAndPlaceCursorAtEnd("")
                                         } else if (inputText.text.isNotBlank() || selectedAttachment != null) { 
-                                            viewModel.sendChatMessage(inputText.text)
-                                            inputText = TextFieldValue("") 
+                                            viewModel.sendChatMessage(inputText.text.toString())
+                                            inputText.setTextAndPlaceCursorAtEnd("") 
                                         } 
                                     },
                                     modifier = Modifier.size(48.dp).align(Alignment.CenterVertically),
@@ -1288,8 +1313,8 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     if (showEmojiPicker) {
         EmojiPickerBottomSheet(
             onEmojiSelected = { emoji ->
-                val newText = inputText.text + emoji
-                inputText = TextFieldValue(newText, TextRange(newText.length))
+                val newText = inputText.text.toString() + emoji
+                inputText.setTextAndPlaceCursorAtEnd(newText)
             },
             onDismiss = { showEmojiPicker = false }
         )
@@ -1639,7 +1664,16 @@ fun ChatBubble(
                 Spacer(modifier = Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End, modifier = Modifier.align(Alignment.End)) {
                     if (message.isEdited && !isDeleted) {
-                        Text("edited", style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontStyle = FontStyle.Italic, fontWeight = FontWeight.Light), color = contentColor.copy(alpha = 0.6f), modifier = Modifier.padding(end = 6.dp))
+                        Text(
+                            "edited", 
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp, 
+                                fontStyle = FontStyle.Italic, 
+                                fontWeight = FontWeight.Bold
+                            ), 
+                            color = contentColor.copy(alpha = 0.9f), 
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
                     }
                     Text(SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(message.timestamp)), style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp), color = contentColor.copy(alpha = 0.7f))
                     if (message.isFromUser && !isDeleted) {

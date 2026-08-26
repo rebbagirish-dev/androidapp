@@ -930,7 +930,11 @@ class NotesViewModel(
                         } else {
                             // Reconcile if server has more advanced status or edits
                             if (msg.status.ordinal > existing.status.ordinal || msg.isEdited || msg.isDeleted) {
-                                chatRepository.insertMessage(msg.copy(isFromUser = existing.isFromUser))
+                                val updatedMsg = msg.copy(
+                                    isFromUser = existing.isFromUser,
+                                    isEdited = msg.isEdited || existing.isEdited
+                                )
+                                chatRepository.insertMessage(updatedMsg)
                             }
                         }
                     }
