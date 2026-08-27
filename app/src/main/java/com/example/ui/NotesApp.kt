@@ -137,6 +137,7 @@ fun NotesApp(viewModel: NotesViewModel, modifier: Modifier = Modifier) {
                 is NotesViewModel.Screen.ChatPinEntry -> ChatPinEntryScreen(viewModel)
                 is NotesViewModel.Screen.ChatRegistration -> ChatRegistrationScreen(viewModel)
                 is NotesViewModel.Screen.ChatView -> ChatViewScreen(viewModel)
+                is NotesViewModel.Screen.ChatMediaGallery -> ChatMediaGalleryScreen(viewModel)
                 is NotesViewModel.Screen.Settings -> SettingsScreen(viewModel)
             }
         }
@@ -808,7 +809,13 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             otherUserAlias.isNotBlank() -> otherUserAlias
                             else -> presence?.userId?.uppercase() ?: "Team Discussion"
                         }
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { viewModel.navigateToMediaGallery() }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
                             Text(displayName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
                             if (presence != null && !isDecoyMode) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1691,6 +1698,89 @@ fun ChatBubble(
 
 
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
+    val mediaMessages by viewModel.chatMediaMessages.collectAsStateWithLifecycle()
+    var previewImageUri by remember { mutableStateOf<String?>(null) }
+
+    if (previewImageUri != null) {
+        Dialog(
+            onDismissRequest = { previewImageUri = null },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = Color.Black.copy(alpha = 0.9f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    AsyncImage(
+                        model = previewImageUri,
+                        contentDescription = null,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+                    IconButton(
+                        onClick = { previewImageUri = null },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).statusBarsPadding()
+                    ) {
+                        Icon(Icons.Default.Close, null, tint = Color.White)
+                    }
+                }
+            }
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Shared Media", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = { viewModel.navigateToChatDirectly() }) {
+                        Icon(Icons.AutoMirrored.Default.ArrowBack, null)
+                    }
+                }
+            )
+        }
+    ) { p ->
+        if (mediaMessages.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(p), contentAlignment = Alignment.Center) {
+                Text("No media found in this chat", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f))
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize().padding(p),
+                contentPadding = PaddingValues(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                items(mediaMessages) { msg ->
+                    if (msg.imagePath != null) {
+                        AsyncImage(
+                            model = msg.imagePath,
+                            contentDescription = null,
+                            modifier = Modifier
+                                .aspectRatio(1f)
+                                .clickable { previewImageUri = msg.imagePath },
+                            contentScale = ContentScale.Crop
+                        )
+                    } else if (msg.audioPath != null) {
+                        Surface(
+                            modifier = Modifier.aspectRatio(1f),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ChatRegistrationScreen(v: NotesViewModel) {
     var u by remember { mutableStateOf("") }
@@ -1840,6 +1930,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
     val chatIsBold by viewModel.chatIsBold.collectAsStateWithLifecycle()
     val chatIsItalic by viewModel.chatIsItalic.collectAsStateWithLifecycle()
     val fingerprintEnabled by viewModel.fingerprintEnabled.collectAsStateWithLifecycle()
+    val tiltUnlockEnabled by viewModel.tiltUnlockEnabled.collectAsStateWithLifecycle()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
     val bulbSeconds by viewModel.bulbLongPressSeconds.collectAsStateWithLifecycle()
     val stockMinutes by viewModel.stockUpdateIntervalMinutes.collectAsStateWithLifecycle()
@@ -1958,6 +2049,11 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("Fingerprint Unlock")
                 Switch(checked = fingerprintEnabled, onCheckedChange = { viewModel.toggleFingerprint() })
+            }
+            
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Gravity Tilt Unlock")
+                Switch(checked = tiltUnlockEnabled, onCheckedChange = { viewModel.toggleTiltUnlock() })
             }
             
             Spacer(Modifier.height(24.dp))

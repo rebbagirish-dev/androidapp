@@ -132,6 +132,10 @@ class NotesViewModel(
 
     val filteredChatMessages: StateFlow<List<ChatMessage>> = chatMessages
 
+    val chatMediaMessages: StateFlow<List<ChatMessage>> = chatMessages
+        .map { msgs -> msgs.filter { !it.isDeleted && (it.imagePath != null || it.audioPath != null) }.reversed() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val chatSearchIndices: StateFlow<List<Int>> = combine(chatMessages, chatSearchQuery) { msgs, query ->
         if (query.isBlank()) emptyList()
         else msgs.indices.filter { msgs[it].messageText.contains(query, ignoreCase = true) }
@@ -178,7 +182,9 @@ class NotesViewModel(
     val chatWallpaper = MutableStateFlow(prefs.getInt("chat_wallpaper", 0)) // 0: Default, 1-3: Others
     val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
     val isDecoyMode = MutableStateFlow(false)
+    val tiltUnlockEnabled = MutableStateFlow(prefs.getBoolean("tilt_unlock_enabled", false))
     val wordDictionary = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val wordPairDictionary = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
     private var lastRobustSyncTime = 0L
 
     private var draftSaveJob: Job? = null
@@ -231,6 +237,12 @@ class NotesViewModel(
     fun updateOtherUserAlias(alias: String) {
         otherUserAlias.value = alias
         prefs.edit().putString("other_user_alias", alias).apply()
+    }
+
+    fun toggleTiltUnlock() {
+        val n = !tiltUnlockEnabled.value
+        tiltUnlockEnabled.value = n
+        prefs.edit().putBoolean("tilt_unlock_enabled", n).apply()
     }
 
     fun updateChatSearchQuery(query: String) {
@@ -462,6 +474,7 @@ class NotesViewModel(
         object ChatPinEntry : Screen()
         object ChatRegistration : Screen()
         object ChatView : Screen()
+        object ChatMediaGallery : Screen()
         object Settings : Screen()
     }
 
@@ -479,22 +492,31 @@ class NotesViewModel(
             refreshSampleNote()
             performRobustSync()
             
-            // Build word dictionary from history
+            // Build word dictionary and pairs from history
             viewModelScope.launch(Dispatchers.Default) {
                 chatMessages.collect { messages ->
-                    val frequencyMap = mutableMapOf<String, Int>()
+                    val freqMap = mutableMapOf<String, Int>()
+                    val pairMap = mutableMapOf<String, MutableMap<String, Int>>()
+                    
                     messages.forEach { msg ->
                         if (!msg.isDeleted) {
                             val words = msg.messageText.split(Regex("\\s+"))
-                            words.forEach { word ->
-                                val clean = word.lowercase().filter { it.isLetterOrDigit() }
-                                if (clean.length > 2) {
-                                    frequencyMap[clean] = (frequencyMap[clean] ?: 0) + 1
+                                .map { it.lowercase().filter { c -> c.isLetterOrDigit() } }
+                                .filter { it.length > 1 }
+                                
+                            words.forEachIndexed { index, word ->
+                                freqMap[word] = (freqMap[word] ?: 0) + 1
+                                
+                                if (index < words.size - 1) {
+                                    val nextWord = words[index + 1]
+                                    val followers = pairMap.getOrPut(word) { mutableMapOf() }
+                                    followers[nextWord] = (followers[nextWord] ?: 0) + 1
                                 }
                             }
                         }
                     }
-                    wordDictionary.value = frequencyMap
+                    wordDictionary.value = freqMap
+                    wordPairDictionary.value = pairMap
                 }
             }
         } catch (e: Exception) {}
@@ -1017,6 +1039,10 @@ class NotesViewModel(
         }
     }
 
+    fun navigateToMediaGallery() {
+        currentScreen.value = Screen.ChatMediaGallery
+    }
+
     fun lockAppAndHideChat() {
         if (isLaunchingExternalActivity) return
         if (currentScreen.value is Screen.ChatView || currentScreen.value is Screen.ChatPinEntry || currentScreen.value is Screen.ChatPinSetup || currentScreen.value is Screen.ChatRegistration) {
@@ -1153,17 +1179,37 @@ class NotesViewModel(
 
     fun getWordSuggestions(currentInput: String): List<String> {
         if (currentInput.isBlank()) return emptyList()
-        val lastWord = currentInput.split(Regex("\\s+")).lastOrNull()?.lowercase() ?: ""
-        if (lastWord.length < 2) return emptyList()
         
-        return wordDictionary.value.keys
-            .filter { it.startsWith(lastWord) && it != lastWord }
-            .sortedByDescending { wordDictionary.value[it] }
-            .take(5)
-            .map { it.lowercase(Locale.getDefault()) }
+        val isEndsWithSpace = currentInput.endsWith(" ")
+        val words = currentInput.trim().split(Regex("\\s+"))
+        val lastWord = words.lastOrNull()?.lowercase()?.filter { it.isLetterOrDigit() } ?: ""
+        
+        if (isEndsWithSpace) {
+            // Predict NEXT word
+            if (lastWord.isEmpty()) return emptyList()
+            val followers = wordPairDictionary.value[lastWord] ?: return emptyList()
+            return followers.keys
+                .sortedByDescending { followers[it] }
+                .take(5)
+                .map { it.lowercase(Locale.getDefault()) }
+        } else {
+            // Complete CURRENT word
+            if (lastWord.length < 2) return emptyList()
+            return wordDictionary.value.keys
+                .filter { it.startsWith(lastWord) && it != lastWord }
+                .sortedByDescending { wordDictionary.value[it] }
+                .take(5)
+                .map { it.lowercase(Locale.getDefault()) }
+        }
     }
 
     fun applyWordSuggestion(currentInput: String, suggestion: String): String {
+        if (currentInput.endsWith(" ")) {
+            // Next word prediction
+            return currentInput + suggestion + " "
+        }
+        
+        // Current word completion
         val words = currentInput.split(Regex("\\s+")).toMutableList()
         if (words.isNotEmpty()) {
             words[words.size - 1] = suggestion

@@ -1,6 +1,11 @@
 package com.example
 
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -22,11 +27,16 @@ import com.example.ui.NotesViewModel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
-class MainActivity : FragmentActivity() {
+class MainActivity : FragmentActivity(), SensorEventListener {
 
     private lateinit var database: AppDatabase
     private lateinit var noteRepository: NoteRepository
     private lateinit var chatRepository: ChatRepository
+    private lateinit var sensorManager: SensorManager
+    private var gravitySensor: Sensor? = null
+    
+    private var tiltStage = 0 // 0: Normal, 1: Tilted Left, 2: Tilted Right
+    private var lastStageTime = 0L
 
     private val viewModel: NotesViewModel by viewModels {
         object : ViewModelProvider.Factory {
@@ -53,6 +63,9 @@ class MainActivity : FragmentActivity() {
 
             noteRepository = NoteRepository(database.noteDao())
             chatRepository = ChatRepository(database.chatDao())
+            
+            sensorManager = getSystemService(SENSOR_SERVICE) as SensorManager
+            gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
         } catch (e: Exception) {
             android.util.Log.e("MainActivity", "DB Init Error", e)
         }
@@ -104,17 +117,69 @@ class MainActivity : FragmentActivity() {
         if (viewModel.isChatRegistered()) {
             viewModel.startPolling()
         }
+        gravitySensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
     }
 
     override fun onPause() {
         super.onPause()
         // Stop polling to save battery when app is backgrounded
         viewModel.stopPolling()
+        sensorManager.unregisterListener(this)
     }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_GRAVITY) {
+            // Feature must be enabled in settings
+            if (!viewModel.tiltUnlockEnabled.value) return
+
+            val x = event.values[0] // Positive X is tilt left, Negative X is tilt right
+            val now = System.currentTimeMillis()
+
+            // Reset if timeout (too slow gesture)
+            if (now - lastStageTime > 1500 && tiltStage != 0) {
+                tiltStage = 0
+            }
+
+            when (tiltStage) {
+                0 -> {
+                    if (x > 7.0f) { // Tilted significantly to the left
+                        // Only trigger unlock from the main notes list
+                        if (viewModel.currentScreen.value is NotesViewModel.Screen.NotesList) {
+                            tiltStage = 1
+                            lastStageTime = now
+                        }
+                    } else if (x < -7.0f) { // Tilted significantly to the right
+                        tiltStage = 2
+                        lastStageTime = now
+                    }
+                }
+                1 -> { // Returning from Left Tilt
+                    if (x < 2.0f) { 
+                        tiltStage = 0
+                        lastStageTime = 0L
+                        viewModel.navigateToChat()
+                    }
+                }
+                2 -> { // Returning from Right Tilt
+                    if (x > -2.0f) {
+                        tiltStage = 0
+                        lastStageTime = 0L
+                        // Completely kill the app for security
+                        finishAndRemoveTask()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     override fun onStop() {
         super.onStop()
         if (!viewModel.isLaunchingExternalActivity) {
+            // Lock and kill the app completely for security
             viewModel.lockAppAndHideChat()
             finishAndRemoveTask()
         }
