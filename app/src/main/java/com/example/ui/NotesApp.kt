@@ -41,7 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.paint
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -51,7 +54,9 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.content.TransferableContent
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.text.input.TextFieldState
@@ -121,24 +126,30 @@ fun NotesApp(viewModel: NotesViewModel, modifier: Modifier = Modifier) {
     val isDark = isSystemInDarkThemeCustom()
 
     Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        AnimatedContent(
-            targetState = currentScreen,
-            label = "ScreenTransition",
-            transitionSpec = {
-                (fadeIn(animationSpec = tween(500, easing = EaseInOutBack)) + 
-                 scaleIn(initialScale = 0.9f, animationSpec = tween(500, easing = EaseInOutBack)))
-                .togetherWith(fadeOut(animationSpec = tween(400)) + scaleOut(targetScale = 1.1f, animationSpec = tween(400)))
-            }
-        ) { screen ->
-            when (screen) {
-                is NotesViewModel.Screen.NotesList -> NotesListScreen(viewModel, isDark)
-                is NotesViewModel.Screen.NoteEdit -> NoteEditScreen(viewModel, isDark)
-                is NotesViewModel.Screen.ChatPinSetup -> ChatPinSetupScreen(viewModel)
-                is NotesViewModel.Screen.ChatPinEntry -> ChatPinEntryScreen(viewModel)
-                is NotesViewModel.Screen.ChatRegistration -> ChatRegistrationScreen(viewModel)
-                is NotesViewModel.Screen.ChatView -> ChatViewScreen(viewModel)
-                is NotesViewModel.Screen.ChatMediaGallery -> ChatMediaGalleryScreen(viewModel)
-                is NotesViewModel.Screen.Settings -> SettingsScreen(viewModel)
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Root background image for the entire app if needed, 
+            // but we'll keep it specifically for NotesList for now to avoid cluttering chat
+            
+            AnimatedContent(
+                targetState = currentScreen,
+                modifier = Modifier.fillMaxSize(),
+                label = "ScreenTransition",
+                transitionSpec = {
+                    (fadeIn(animationSpec = tween(500, easing = EaseInOutBack)) + 
+                     scaleIn(initialScale = 0.9f, animationSpec = tween(500, easing = EaseInOutBack)))
+                    .togetherWith(fadeOut(animationSpec = tween(400)) + scaleOut(targetScale = 1.1f, animationSpec = tween(400)))
+                }
+            ) { screen ->
+                when (screen) {
+                    is NotesViewModel.Screen.NotesList -> NotesListScreen(viewModel, isDark)
+                    is NotesViewModel.Screen.NoteEdit -> NoteEditScreen(viewModel, isDark)
+                    is NotesViewModel.Screen.ChatPinSetup -> ChatPinSetupScreen(viewModel)
+                    is NotesViewModel.Screen.ChatPinEntry -> ChatPinEntryScreen(viewModel)
+                    is NotesViewModel.Screen.ChatRegistration -> ChatRegistrationScreen(viewModel)
+                    is NotesViewModel.Screen.ChatView -> ChatViewScreen(viewModel)
+                    is NotesViewModel.Screen.ChatMediaGallery -> ChatMediaGalleryScreen(viewModel)
+                    is NotesViewModel.Screen.Settings -> SettingsScreen(viewModel)
+                }
             }
         }
     }
@@ -151,6 +162,7 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
     val hasNewMessages by viewModel.hasNewMessages.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val bulbSeconds by viewModel.bulbLongPressSeconds.collectAsStateWithLifecycle()
+    val showWordCloud by viewModel.showWordCloud.collectAsStateWithLifecycle()
     
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -168,10 +180,25 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
         it.title.contains(searchQuery, ignoreCase = true) || it.content.contains(searchQuery, ignoreCase = true)
     }
 
-    Scaffold(
-        topBar = {
+    Box(
+        modifier = Modifier.fillMaxSize().background(if (isDark) Color.Black else MaterialTheme.colorScheme.background)
+    ) {
+        if (showWordCloud) {
+            Image(
+                painter = painterResource(id = R.drawable.notes_home_bg),
+                contentDescription = null,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alpha = if (isDark) 0.5f else 0.4f,
+                alignment = Alignment.Center
+            )
+        }
+        
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
             Surface(
-                color = MaterialTheme.colorScheme.background.copy(alpha = 0.95f),
+                color = Color.Transparent,
                 modifier = Modifier.statusBarsPadding()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
@@ -286,7 +313,7 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
                         null, 
                         modifier = Modifier
                             .size(100.dp)
-                            .alpha(if (isPressingBulb) 1f else 0.2f)
+                            .alpha(if (isPressingBulb) 0.8f else 0.1f)
                             .pointerInput(bulbSeconds) {
                                 detectTapGestures(onPress = {
                                     isPressingBulb = true
@@ -332,6 +359,7 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
         }
     }
 }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -339,17 +367,9 @@ fun NoteCard(note: Note, isDark: Boolean, onClick: () -> Unit, onDelete: () -> U
     val cardColor = getNoteColor(note.color, isDark)
     val onCardColor = if (isDark) Color.White.copy(alpha = 0.9f) else Color.Black.copy(alpha = 0.8f)
     
-    // Stable random rotation based on note ID
-    val rotation = remember(note.id) { ((-30..30).random() / 10f) }
-
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { 
-                rotationZ = rotation
-                scaleX = 0.98f
-                scaleY = 0.98f
-            }
             .clip(MaterialTheme.shapes.extraLarge) 
             .combinedClickable(
                 onClick = onClick,
@@ -407,7 +427,6 @@ fun NoteCard(note: Note, isDark: Boolean, onClick: () -> Unit, onDelete: () -> U
         }
     }
 }
-
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -875,6 +894,14 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                     },
                                     leadingIcon = { Icon(Icons.Default.DeleteSweep, null) }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Exit / Switch Room") },
+                                    onClick = { 
+                                        viewModel.exitRoom()
+                                        showMenu = false 
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.ExitToApp, null) }
+                                )
                             }
                         }
                     },
@@ -978,7 +1005,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                 viewModel = viewModel, 
                                 textStyle = chatTextStyle, 
                                 searchQuery = searchQuery,
-                                onImageClick = { previewImageUri = it },
+                                onImageClick = { path -> previewImageUri = path },
                                 onClick = { 
                                     if (msg.isFromUser) {
                                         viewModel.startEditingMessage(msg)
@@ -1165,7 +1192,14 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                     confirmButton = {
                                         TextButton(onClick = { 
                                             showAttachmentMenu = false
-                                            permissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                            viewModel.isLaunchingExternalActivity = true
+                                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.CAMERA) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                                                val uri = viewModel.getCameraImageUri()
+                                                capturedImageUri = uri
+                                                cameraLauncher.launch(uri)
+                                            } else {
+                                                permissionLauncher.launch(android.Manifest.permission.CAMERA)
+                                            }
                                         }) {
                                             Text("Camera")
                                         }
@@ -1199,6 +1233,10 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                         }
                                         if (handled) null else transferableContent
                                     },
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    keyboardType = KeyboardType.Text
+                                ),
                                 textStyle = chatTextStyle.copy(color = MaterialTheme.colorScheme.onSurface),
                                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                 decorator = { innerTextField: @Composable () -> Unit ->
@@ -1271,6 +1309,7 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                                     } else {
                                                         // If no permission, treat as a simple click
                                                         waitForUpOrCancellation()
+                                                        viewModel.isLaunchingExternalActivity = true
                                                         micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                                     }
                                                 }
@@ -1318,8 +1357,8 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
 
     if (showEmojiPicker) {
         EmojiPickerBottomSheet(
-            onEmojiSelected = { emoji ->
-                val newText = inputText.text.toString() + emoji
+            onEmojiSelected = { path ->
+                val newText = inputText.text.toString() + path
                 inputText.setTextAndPlaceCursorAtEnd(newText)
             },
             onDismiss = { showEmojiPicker = false }
@@ -1698,11 +1737,14 @@ fun ChatBubble(
 
 
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
     val mediaMessages by viewModel.chatMediaMessages.collectAsStateWithLifecycle()
     var previewImageUri by remember { mutableStateOf<String?>(null) }
+    
+    var selectedMessages by remember { mutableStateOf(setOf<String>()) }
+    val isSelectionMode = selectedMessages.isNotEmpty()
 
     if (previewImageUri != null) {
         Dialog(
@@ -1734,10 +1776,36 @@ fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Shared Media", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
+                title = { 
+                    if (isSelectionMode) {
+                        Text("${selectedMessages.size} selected")
+                    } else {
+                        Text("Shared Media", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    }
+                },
                 navigationIcon = {
-                    IconButton(onClick = { viewModel.navigateToChatDirectly() }) {
-                        Icon(Icons.AutoMirrored.Default.ArrowBack, null)
+                    IconButton(onClick = { 
+                        if (isSelectionMode) selectedMessages = emptySet()
+                        else viewModel.navigateToChatDirectly() 
+                    }) {
+                        Icon(if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Default.ArrowBack, null)
+                    }
+                },
+                actions = {
+                    if (isSelectionMode) {
+                        IconButton(onClick = { 
+                            if (selectedMessages.size == mediaMessages.size) selectedMessages = emptySet()
+                            else selectedMessages = mediaMessages.map { it.firestoreDocumentName }.toSet()
+                        }) {
+                            Icon(if (selectedMessages.size == mediaMessages.size) Icons.Default.Deselect else Icons.Default.SelectAll, "Select All")
+                        }
+                        IconButton(onClick = { 
+                            val toDelete = mediaMessages.filter { selectedMessages.contains(it.firestoreDocumentName) }
+                            viewModel.deleteChatMessages(toDelete, false)
+                            selectedMessages = emptySet()
+                        }) {
+                            Icon(Icons.Default.Delete, "Delete")
+                        }
                     }
                 }
             )
@@ -1755,23 +1823,56 @@ fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                items(mediaMessages) { msg ->
-                    if (msg.imagePath != null) {
-                        AsyncImage(
-                            model = msg.imagePath,
-                            contentDescription = null,
-                            modifier = Modifier
-                                .aspectRatio(1f)
-                                .clickable { previewImageUri = msg.imagePath },
-                            contentScale = ContentScale.Crop
-                        )
-                    } else if (msg.audioPath != null) {
-                        Surface(
-                            modifier = Modifier.aspectRatio(1f),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                items(mediaMessages, key = { it.firestoreDocumentName }) { msg ->
+                    val isSelected = selectedMessages.contains(msg.firestoreDocumentName)
+                    
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        selectedMessages = if (isSelected) selectedMessages - msg.firestoreDocumentName
+                                                          else selectedMessages + msg.firestoreDocumentName
+                                    } else {
+                                        if (msg.imagePath != null) previewImageUri = msg.imagePath
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!isSelectionMode) {
+                                        selectedMessages = setOf(msg.firestoreDocumentName)
+                                    }
+                                }
+                            )
+                    ) {
+                        if (msg.imagePath != null) {
+                            AsyncImage(
+                                model = msg.imagePath,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop,
+                                alpha = if (isSelected) 0.5f else 1f
+                            )
+                        } else if (msg.audioPath != null) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer 
+                                        else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Mic, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                                }
+                            }
+                        }
+                        
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
                             }
                         }
                     }
@@ -1783,7 +1884,7 @@ fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
 
 @Composable
 fun ChatRegistrationScreen(v: NotesViewModel) {
-    var u by remember { mutableStateOf("") }
+    var u by remember { mutableStateOf(v.getChatUsername()) }
     var r by remember { mutableStateOf("") }
     val isDark = isSystemInDarkTheme()
     
@@ -1880,6 +1981,13 @@ fun ChatRegistrationScreen(v: NotesViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
                         leadingIcon = { Icon(Icons.Default.VpnKey, null) },
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                r = "ROOM-${UUID.randomUUID().toString().substring(0, 6).uppercase()}"
+                            }) {
+                                Icon(Icons.Default.Refresh, "Generate Room ID")
+                            }
+                        },
                         singleLine = true,
                         colors = TextFieldDefaults.colors(
                             focusedContainerColor = Color.Transparent,
@@ -1937,6 +2045,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
     val otherBubbleColor by viewModel.otherUserBubbleColor.collectAsStateWithLifecycle()
     val wallpaperIndex by viewModel.chatWallpaper.collectAsStateWithLifecycle()
     val otherUserAlias by viewModel.otherUserAlias.collectAsStateWithLifecycle()
+    val showWordCloud by viewModel.showWordCloud.collectAsStateWithLifecycle()
 
     var aliasInput by remember { mutableStateOf(otherUserAlias) }
     var decoyPinInput by remember { mutableStateOf("") }
@@ -2055,7 +2164,26 @@ fun SettingsScreen(viewModel: NotesViewModel) {
                 Text("Gravity Tilt Unlock")
                 Switch(checked = tiltUnlockEnabled, onCheckedChange = { viewModel.toggleTiltUnlock() })
             }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Show Word Cloud Background")
+                Switch(checked = showWordCloud, onCheckedChange = { viewModel.toggleWordCloud() })
+            }
             
+            Spacer(Modifier.height(24.dp))
+            Text("Room Management", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(16.dp))
+            Text("Current Vault ID: ${viewModel.getChatRoomId()}", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { viewModel.exitRoom() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.ExitToApp, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Exit & Switch Room")
+            }
+
             Spacer(Modifier.height(24.dp))
             Text("Sync Settings", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))

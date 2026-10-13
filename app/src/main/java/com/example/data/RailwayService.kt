@@ -187,6 +187,7 @@ object RailwayService {
                     return@withContext false
                 }
                 lastError = null
+                NtfyManager.publishPushSignal(roomId, sender)
                 return@withContext true
             }
         } catch (e: Exception) {

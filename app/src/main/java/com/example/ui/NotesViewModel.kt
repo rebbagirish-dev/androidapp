@@ -86,6 +86,9 @@ class NotesViewModel(
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                 notificationManager.notify(1001, builder.build())
             } catch (e: Exception) {}
+            try {
+                com.example.widget.ChatStatusWidgetProvider.updateAllWidgets(context, true)
+            } catch (e: Exception) {}
         }
 
         fun clearUnreadCount(context: Context) { 
@@ -93,6 +96,9 @@ class NotesViewModel(
             try {
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                 notificationManager.cancel(1001) // Clears the stealth system notification
+            } catch (e: Exception) {}
+            try {
+                com.example.widget.ChatStatusWidgetProvider.updateAllWidgets(context, false)
             } catch (e: Exception) {}
         }
     }
@@ -183,6 +189,7 @@ class NotesViewModel(
     val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
     val isDecoyMode = MutableStateFlow(false)
     val tiltUnlockEnabled = MutableStateFlow(prefs.getBoolean("tilt_unlock_enabled", false))
+    val showWordCloud = MutableStateFlow(prefs.getBoolean("show_word_cloud", true))
     val wordDictionary = MutableStateFlow<Map<String, Int>>(emptyMap())
     val wordPairDictionary = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
     private var lastRobustSyncTime = 0L
@@ -243,6 +250,12 @@ class NotesViewModel(
         val n = !tiltUnlockEnabled.value
         tiltUnlockEnabled.value = n
         prefs.edit().putBoolean("tilt_unlock_enabled", n).apply()
+    }
+
+    fun toggleWordCloud() {
+        val n = !showWordCloud.value
+        showWordCloud.value = n
+        prefs.edit().putBoolean("show_word_cloud", n).apply()
     }
 
     fun updateChatSearchQuery(query: String) {
@@ -609,6 +622,12 @@ class NotesViewModel(
         currentScreen.value = Screen.ChatView
     }
 
+    fun exitRoom() {
+        SocketService.disconnect()
+        prefs.edit().remove("chat_room_id").apply()
+        currentScreen.value = Screen.ChatRegistration
+    }
+
     var lastSuccessfulPoll = 0L
         private set
 
@@ -616,6 +635,8 @@ class NotesViewModel(
         if (!isChatRegistered()) return
         val roomId = getChatRoomId()
         val username = getChatUsername()
+
+        com.example.data.NtfyManager.startSubscription(getApplication())
 
         SocketService.connect(roomId, username, object : SocketService.SocketListener {
             override fun onMessageReceived(msg: ChatMessage) {
@@ -1228,21 +1249,26 @@ class NotesViewModel(
     }
 
     fun deleteChatMessage(message: ChatMessage, forEveryone: Boolean) {
+        deleteChatMessages(listOf(message), forEveryone)
+    }
+
+    fun deleteChatMessages(messages: List<ChatMessage>, forEveryone: Boolean) {
         viewModelScope.launch {
             if (forEveryone) {
-                // 1. Update locally first
-                val updated = message.copy(messageText = "This message was deleted", isDeleted = true, imagePath = null)
-                chatRepository.insertMessage(updated)
-                
-                // 2. Then notify server
-                backgroundScope.launch {
-                    RailwayService.deleteMessage(message.firestoreDocumentName)
+                messages.forEach { msg ->
+                    val updated = msg.copy(messageText = "This message was deleted", isDeleted = true, imagePath = null)
+                    chatRepository.insertMessage(updated)
+                    backgroundScope.launch {
+                        RailwayService.deleteMessage(msg.firestoreDocumentName)
+                    }
                 }
             } else {
                 val currentDeleted = prefs.getStringSet("deleted_for_me", mutableSetOf())?.toMutableSet() ?: mutableSetOf()
-                currentDeleted.add(message.firestoreDocumentName)
+                messages.forEach { msg ->
+                    currentDeleted.add(msg.firestoreDocumentName)
+                    chatRepository.deleteMessageByDocName(msg.firestoreDocumentName)
+                }
                 prefs.edit().putStringSet("deleted_for_me", currentDeleted).apply()
-                chatRepository.deleteMessageByDocName(message.firestoreDocumentName)
             }
         }
     }

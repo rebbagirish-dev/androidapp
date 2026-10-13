@@ -18,6 +18,7 @@ class NotesApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         createNotificationChannel()
         scheduleSync()
+        com.example.data.NtfyManager.startSubscription(this)
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -55,14 +56,15 @@ class NotesApplication : Application(), ImageLoaderFactory {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        val syncRequest = PeriodicWorkRequestBuilder<ChatSyncWorker>(15, TimeUnit.MINUTES)
+        val syncRequest = OneTimeWorkRequestBuilder<ChatSyncWorker>()
+            .setInitialDelay(2, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .addTag("ChatSync")
             .build()
 
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+        WorkManager.getInstance(this).enqueueUniqueWork(
             "ChatSyncWork",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingWorkPolicy.REPLACE,
             syncRequest
         )
     }
