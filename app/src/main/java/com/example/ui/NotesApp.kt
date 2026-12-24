@@ -113,7 +113,8 @@ fun getAnnotatedString(text: String, query: String, highlightColor: Color): Anno
 fun getNoteColor(index: Int, isDark: Boolean): Color {
     val l = listOf(Color(0xFFFFF9C4), Color(0xFFFFE0B2), Color(0xFFF8BBD0), Color(0xFFE1BEE7), Color(0xFFC8E6C9), Color(0xFFB3E5FC))
     val d = listOf(Color(0xFF332F02), Color(0xFF3E2723), Color(0xFF4A148C), Color(0xFF1B5E20), Color(0xFF0D47A1), Color(0xFF006064))
-    return if (isDark) d.getOrElse(index) { Color(0xFF212121) } else l.getOrElse(index) { Color(0xFFF5F5F5) }
+    val raw = if (isDark) d.getOrElse(index) { Color(0xFF212121) } else l.getOrElse(index) { Color(0xFFF5F5F5) }
+    return raw.copy(alpha = if (isDark) 0.65f else 0.8f)
 }
 
 @Composable
@@ -123,13 +124,16 @@ fun isSystemInDarkThemeCustom(): Boolean = isSystemInDarkTheme()
 @Composable
 fun NotesApp(viewModel: NotesViewModel, modifier: Modifier = Modifier) {
     val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
-    val isDark = isSystemInDarkThemeCustom()
+    val themeMode by viewModel.appThemeMode.collectAsStateWithLifecycle()
+    val systemDark = isSystemInDarkThemeCustom()
+    val isDark = when(themeMode) {
+        1 -> true
+        2 -> false
+        else -> systemDark
+    }
 
-    Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    com.example.ui.theme.GlassBackground(isDark = isDark) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Root background image for the entire app if needed, 
-            // but we'll keep it specifically for NotesList for now to avoid cluttering chat
-            
             AnimatedContent(
                 targetState = currentScreen,
                 modifier = Modifier.fillMaxSize(),
@@ -155,14 +159,13 @@ fun NotesApp(viewModel: NotesViewModel, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
     val notes by viewModel.notes.collectAsStateWithLifecycle()
     val hasNewMessages by viewModel.hasNewMessages.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val bulbSeconds by viewModel.bulbLongPressSeconds.collectAsStateWithLifecycle()
-    val showWordCloud by viewModel.showWordCloud.collectAsStateWithLifecycle()
     
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -181,19 +184,8 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(if (isDark) Color.Black else MaterialTheme.colorScheme.background)
+        modifier = Modifier.fillMaxSize()
     ) {
-        if (showWordCloud) {
-            Image(
-                painter = painterResource(id = R.drawable.notes_home_bg),
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                alpha = if (isDark) 0.5f else 0.4f,
-                alignment = Alignment.Center
-            )
-        }
-        
         Scaffold(
             containerColor = Color.Transparent,
             topBar = {
@@ -224,30 +216,34 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
                                 )
                             }
                             
-                            var isPressing by remember { mutableStateOf(false) }
-                            val scope = rememberCoroutineScope()
-                            
+                            var isPressingProfile by remember { mutableStateOf(false) }
+                            val profileScope = rememberCoroutineScope()
+
                             Surface(
-                                onClick = { },
                                 modifier = Modifier
                                     .size(40.dp)
+                                    .clip(CircleShape)
                                     .pointerInput(bulbSeconds) {
-                                        detectTapGestures(onPress = {
-                                            isPressing = true
-                                            val job = scope.launch {
-                                                delay(bulbSeconds * 1000L)
-                                                if (isPressing) viewModel.navigateToChat()
-                                            }
-                                            try {
-                                                tryAwaitRelease()
-                                            } finally {
-                                                isPressing = false
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                isPressingProfile = true
+                                                var isCanceled = false
+                                                val job = profileScope.launch {
+                                                    delay(bulbSeconds * 1000L)
+                                                    if (!isCanceled) {
+                                                        viewModel.navigateToChat()
+                                                    }
+                                                }
+                                                val up = waitForUpOrCancellation()
+                                                isCanceled = true
                                                 job.cancel()
+                                                isPressingProfile = false
                                             }
-                                        })
+                                        }
                                     },
                                 shape = CircleShape,
-                                color = if (isPressing) MaterialTheme.colorScheme.primaryContainer 
+                                color = if (isPressingProfile) MaterialTheme.colorScheme.primaryContainer 
                                         else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -266,8 +262,9 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
                     
                     // Glassmorphism Search Bar
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.5f else 0.7f),
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         TextField(
@@ -302,38 +299,44 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
         Box(modifier = Modifier.fillMaxSize().padding(p)) {
             if (filteredNotes.isEmpty()) {
                 Column(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 140.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    var isPressingBulb by remember { mutableStateOf(false) }
-                    val scope = rememberCoroutineScope()
-                    
+                    var isPressingCenterBulb by remember { mutableStateOf(false) }
+                    val centerScope = rememberCoroutineScope()
+
                     Icon(
                         Icons.Outlined.Lightbulb, 
                         null, 
                         modifier = Modifier
                             .size(100.dp)
-                            .alpha(if (isPressingBulb) 0.8f else 0.1f)
+                            .alpha(if (isPressingCenterBulb) 0.9f else 0.4f)
                             .pointerInput(bulbSeconds) {
-                                detectTapGestures(onPress = {
-                                    isPressingBulb = true
-                                    val job = scope.launch {
-                                        delay(bulbSeconds * 1000L)
-                                        if (isPressingBulb) viewModel.navigateToChat()
-                                    }
-                                    try {
-                                        tryAwaitRelease()
-                                    } finally {
-                                        isPressingBulb = false
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        isPressingCenterBulb = true
+                                        var isCanceled = false
+                                        val job = centerScope.launch {
+                                            delay(bulbSeconds * 1000L)
+                                            if (!isCanceled) {
+                                                viewModel.navigateToChat()
+                                            }
+                                        }
+                                        val up = waitForUpOrCancellation()
+                                        isCanceled = true
                                         job.cancel()
+                                        isPressingCenterBulb = false
                                     }
-                                })
+                                }
                             },
-                        tint = if (isPressingBulb) Color(0xFFFFD700) else MaterialTheme.colorScheme.onSurface
+                        tint = if (isPressingCenterBulb) Color(0xFFFFD700) else MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.height(16.dp))
                     Text(
-                        "No notes found", 
+                        "No notes or lists found", 
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                     )
@@ -341,7 +344,7 @@ fun NotesListScreen(viewModel: NotesViewModel, isDark: Boolean) {
             } else {
                 LazyVerticalStaggeredGrid(
                     columns = StaggeredGridCells.Fixed(2),
-                    contentPadding = PaddingValues(16.dp),
+                    contentPadding = PaddingValues(bottom = 100.dp, start = 16.dp, end = 16.dp, top = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     verticalItemSpacing = 16.dp,
                     modifier = Modifier.fillMaxSize()
@@ -375,7 +378,8 @@ fun NoteCard(note: Note, isDark: Boolean, onClick: () -> Unit, onDelete: () -> U
                 onClick = onClick,
                 onLongClick = { onDelete() }
             ),
-        color = cardColor,
+        color = if (isDark) cardColor.copy(alpha = 0.85f) else cardColor.copy(alpha = 0.9f),
+        border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.55f)),
         shadowElevation = 8.dp,
         tonalElevation = 4.dp
     ) {
@@ -392,13 +396,46 @@ fun NoteCard(note: Note, isDark: Boolean, onClick: () -> Unit, onDelete: () -> U
                     )
                     Spacer(Modifier.height(8.dp))
                 }
-                Text(
-                    note.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = onCardColor.copy(alpha = 0.7f),
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis
-                )
+
+                if (note.isChecklist) {
+                    val items = ChecklistItem.parseList(note.checklistJson)
+                    val doneCount = items.count { it.isDone }
+                    val totalCount = items.size
+                    
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Default.FormatListBulleted, null, modifier = Modifier.size(16.dp), tint = onCardColor.copy(alpha = 0.6f))
+                        Spacer(Modifier.width(4.dp))
+                        Text("$doneCount/$totalCount completed", style = MaterialTheme.typography.labelSmall, color = onCardColor.copy(alpha = 0.6f))
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    items.take(4).forEach { item ->
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                            Icon(
+                                if (item.isDone) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                                null,
+                                modifier = Modifier.size(14.dp),
+                                tint = if (item.isDone) MaterialTheme.colorScheme.primary else onCardColor.copy(alpha = 0.5f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                item.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (item.isDone) onCardColor.copy(alpha = 0.4f) else onCardColor.copy(alpha = 0.8f),
+                                textDecoration = if (item.isDone) androidx.compose.ui.text.style.TextDecoration.LineThrough else androidx.compose.ui.text.style.TextDecoration.None,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        note.content,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = onCardColor.copy(alpha = 0.7f),
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 
                 Spacer(Modifier.height(12.dp))
                 Text(
@@ -436,10 +473,140 @@ fun NoteEditScreen(viewModel: NotesViewModel, isDark: Boolean) {
     val note = notes.find { it.id == id }
     var t by remember { mutableStateOf(note?.title ?: "") }
     var c by remember { mutableStateOf(note?.content ?: "") }
-    Scaffold(topBar = { TopAppBar(title = { Text("Edit") }, navigationIcon = { IconButton(onClick = { viewModel.saveNote(t, c, note?.color ?: 0, false) }) { Icon(Icons.AutoMirrored.Default.ArrowBack, null) } }) }) { p ->
+    var isChecklist by remember { mutableStateOf(note?.isChecklist ?: false) }
+    var checklistItems by remember { mutableStateOf(ChecklistItem.parseList(note?.checklistJson ?: "[]")) }
+    var newItemText by remember { mutableStateOf("") }
+
+    Scaffold(
+        topBar = { 
+            TopAppBar(
+                title = { Text(if (id == null) "New Entry" else "Edit") }, 
+                navigationIcon = { 
+                    IconButton(onClick = { 
+                        viewModel.saveNote(
+                            title = t, 
+                            content = c, 
+                            colorIndex = note?.color ?: 0, 
+                            isPinned = note?.isPinned ?: false,
+                            isChecklist = isChecklist,
+                            checklistJson = ChecklistItem.toJsonArray(checklistItems)
+                        ) 
+                    }) { 
+                        Icon(Icons.AutoMirrored.Default.ArrowBack, null) 
+                    } 
+                },
+                actions = {
+                    TextButton(onClick = {
+                        viewModel.saveNote(
+                            title = t, 
+                            content = c, 
+                            colorIndex = note?.color ?: 0, 
+                            isPinned = note?.isPinned ?: false,
+                            isChecklist = isChecklist,
+                            checklistJson = ChecklistItem.toJsonArray(checklistItems)
+                        )
+                    }) {
+                        Text("Save", fontWeight = FontWeight.Bold)
+                    }
+                }
+            ) 
+        }
+    ) { p ->
         Column(modifier = Modifier.fillMaxSize().padding(p).padding(16.dp)) {
-            TextField(t, { t = it }, placeholder = { Text("Title") }, modifier = Modifier.fillMaxWidth(), colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent))
-            TextField(c, { c = it }, placeholder = { Text("Content") }, modifier = Modifier.fillMaxWidth().weight(1f), colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 8.dp)) {
+                FilterChip(
+                    selected = !isChecklist,
+                    onClick = { isChecklist = false },
+                    label = { Text("Text Note") },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Default.Notes, null, modifier = Modifier.size(16.dp)) }
+                )
+                FilterChip(
+                    selected = isChecklist,
+                    onClick = { isChecklist = true },
+                    label = { Text("To-Do List") },
+                    leadingIcon = { Icon(Icons.Default.FormatListBulleted, null, modifier = Modifier.size(16.dp)) }
+                )
+            }
+
+            OutlinedTextField(
+                value = t,
+                onValueChange = { t = it },
+                label = { Text("Title") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            if (!isChecklist) {
+                OutlinedTextField(
+                    value = c,
+                    onValueChange = { c = it },
+                    label = { Text("Content") },
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                )
+            } else {
+                Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    Text("Checklist Items", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.height(8.dp))
+
+                    checklistItems.forEachIndexed { index, item ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        ) {
+                            Checkbox(
+                                checked = item.isDone,
+                                onCheckedChange = { checked ->
+                                    checklistItems = checklistItems.toMutableList().apply {
+                                        this[index] = item.copy(isDone = checked)
+                                    }
+                                }
+                            )
+                            OutlinedTextField(
+                                value = item.text,
+                                onValueChange = { updated ->
+                                    checklistItems = checklistItems.toMutableList().apply {
+                                        this[index] = item.copy(text = updated)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(
+                                    textDecoration = if (item.isDone) androidx.compose.ui.text.style.TextDecoration.LineThrough else androidx.compose.ui.text.style.TextDecoration.None
+                                )
+                            )
+                            IconButton(onClick = {
+                                checklistItems = checklistItems.toMutableList().apply { removeAt(index) }
+                            }) {
+                                Icon(Icons.Default.Close, "Delete Item", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = newItemText,
+                            onValueChange = { newItemText = it },
+                            placeholder = { Text("Add new to-do item...") },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(
+                            onClick = {
+                                if (newItemText.isNotBlank()) {
+                                    checklistItems = checklistItems + ChecklistItem(text = newItemText.trim())
+                                    newItemText = ""
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.Add, "Add Item", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -683,10 +850,12 @@ fun TypingIndicator() {
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatViewScreen(viewModel: NotesViewModel) {
+    val isDark = isSystemInDarkTheme()
     val messages by viewModel.filteredChatMessages.collectAsStateWithLifecycle()
     val presence by viewModel.otherUserPresenceData.collectAsStateWithLifecycle()
     val isDecoyMode by viewModel.isDecoyMode.collectAsStateWithLifecycle()
     val otherUserAlias by viewModel.otherUserAlias.collectAsStateWithLifecycle()
+    val appThemeMode by viewModel.appThemeMode.collectAsStateWithLifecycle()
     val wallpaperIndex by viewModel.chatWallpaper.collectAsStateWithLifecycle()
     val draft by viewModel.chatInputDraft.collectAsStateWithLifecycle()
     val searchQuery by viewModel.chatSearchQuery.collectAsStateWithLifecycle()
@@ -737,6 +906,141 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     LaunchedEffect(Unit) { if (inputText.text.isEmpty() && draft.isNotEmpty()) inputText.setTextAndPlaceCursorAtEnd(draft) }
     LaunchedEffect(inputText.text) { viewModel.updateChatInputDraft(inputText.text.toString()); viewModel.setLocalTyping(inputText.text.isNotEmpty()) }
     val visibleMessages = if (isDecoyMode) emptyList() else messages
+    var showVaultSwitcherDialog by remember { mutableStateOf(false) }
+    var showNewVaultDialog by remember { mutableStateOf(false) }
+    val savedVaults by viewModel.savedVaults.collectAsStateWithLifecycle()
+    val activeRoomId by viewModel.activeRoomId.collectAsStateWithLifecycle()
+
+    if (showVaultSwitcherDialog) {
+        Dialog(onDismissRequest = { showVaultSwitcherDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = if (isDark) Color(0xFF1E1F2B) else Color.White,
+                border = BorderStroke(1.dp, Color.White.copy(0.2f)),
+                tonalElevation = 8.dp
+            ) {
+                Column(modifier = Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Active Vaults & Rooms", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        IconButton(onClick = { showVaultSwitcherDialog = false }) {
+                            Icon(Icons.Default.Close, null)
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().sizeIn(maxHeight = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(savedVaults) { vault ->
+                            val isSelected = vault.roomId == activeRoomId
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else Color.White.copy(0.08f),
+                                border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else BorderStroke(1.dp, Color.White.copy(0.1f)),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    viewModel.switchActiveVault(vault)
+                                    showVaultSwitcherDialog = false
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(vault.roomId, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        Text("Alias: ${vault.alias}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (isSelected) {
+                                            Icon(Icons.Default.CheckCircle, "Active", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                        }
+                                        IconButton(onClick = { viewModel.deleteVault(vault.roomId) }) {
+                                            Icon(Icons.Default.DeleteOutline, "Remove Vault", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    Button(
+                        onClick = {
+                            showVaultSwitcherDialog = false
+                            showNewVaultDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Icon(Icons.Default.Add, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Join / Create New Room")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showNewVaultDialog) {
+        var newRoomInput by remember { mutableStateOf("") }
+        var newAliasInput by remember { mutableStateOf(viewModel.getChatUsername()) }
+
+        AlertDialog(
+            onDismissRequest = { showNewVaultDialog = false },
+            title = { Text("Join / Create Room") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = newAliasInput,
+                        onValueChange = { newAliasInput = it },
+                        label = { Text("Agent Alias") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = newRoomInput,
+                        onValueChange = { newRoomInput = it },
+                        label = { Text("Vault ID") },
+                        placeholder = { Text("e.g. ROOM-X1Y2Z3") },
+                        singleLine = true,
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                newRoomInput = "ROOM-${java.util.UUID.randomUUID().toString().substring(0, 6).uppercase()}"
+                            }) {
+                                Icon(Icons.Default.Refresh, "Generate ID")
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newRoomInput.isNotBlank() && newAliasInput.isNotBlank()) {
+                            viewModel.saveVault(newRoomInput, newAliasInput, newRoomInput)
+                            showNewVaultDialog = false
+                        }
+                    },
+                    enabled = newRoomInput.isNotBlank() && newAliasInput.isNotBlank()
+                ) {
+                    Text("Join Vault")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewVaultDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     LaunchedEffect(visibleMessages.size, isKeyboardOpen) { 
         if (visibleMessages.isNotEmpty()) { 
@@ -772,39 +1076,16 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
             onDismissRequest = { previewImageUri = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            var scale by remember { mutableStateOf(1f) }
-            var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
-            val state = rememberTransformableState { zoomChange, offsetChange, _ ->
-                scale *= zoomChange
-                offset += offsetChange
-            }
-
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = Color.Black.copy(alpha = 0.9f)
+                color = Color.Black.copy(alpha = 0.95f)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(onTap = { previewImageUri = null })
-                        }
-                ) {
-                    AsyncImage(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ZoomablePagerImage(
                         model = previewImageUri,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer(
-                                scaleX = scale.coerceIn(1f, 5f),
-                                scaleY = scale.coerceIn(1f, 5f),
-                                translationX = offset.x,
-                                translationY = offset.y
-                            )
-                            .transformable(state = state),
-                        contentScale = ContentScale.Fit
+                        contentDescription = "Preview Image",
+                        modifier = Modifier.fillMaxSize()
                     )
-                    
                     IconButton(
                         onClick = { previewImageUri = null },
                         modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).statusBarsPadding()
@@ -828,33 +1109,124 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                             otherUserAlias.isNotBlank() -> otherUserAlias
                             else -> presence?.userId?.uppercase() ?: "Team Discussion"
                         }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { viewModel.navigateToMediaGallery() }
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text(displayName, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Black)
-                            if (presence != null && !isDecoyMode) {
+                        val currentRoomId = viewModel.getChatRoomId()
+                        val isRagUser = viewModel.getChatUsername().trim().equals("RAG", ignoreCase = true)
+
+                        if (isRagUser) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                // Line 1: User Name (clicks -> Media Gallery) + Vault Badge Chip (clicks -> Vault Switcher)
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    val statusText = when {
-                                        presence!!.isTyping -> "" // Handled by TypingIndicator below
-                                        presence!!.isOnline -> "Online"
-                                        presence!!.lastSeenAt != null -> {
-                                            val date = Date(presence!!.lastSeenAt!!)
-                                            val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date) == SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
-                                            val format = if (sameDay) "hh:mm a" else "MMM d, hh:mm a"
-                                            "Last seen at ${SimpleDateFormat(format, Locale.getDefault()).format(date)}"
+                                    Text(
+                                        displayName, 
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { viewModel.navigateToMediaGallery() }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                        modifier = Modifier.clickable { showVaultSwitcherDialog = true }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                currentRoomId, 
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                            Icon(Icons.Default.ArrowDropDown, "Switch Vault", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                                         }
-                                        else -> "offline"
                                     }
-                                    if (presence!!.isTyping) {
-                                        TypingIndicator()
-                                    } else {
-                                        Text(statusText, style = MaterialTheme.typography.bodySmall, color = if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray)
+                                }
+
+                                // Line 2: Presence Status / Last Seen
+                                if (presence != null && !isDecoyMode) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        val statusText = when {
+                                            presence!!.isTyping -> "" // Handled by TypingIndicator below
+                                            presence!!.isOnline -> "Online"
+                                            presence!!.lastSeenAt != null -> {
+                                                val date = Date(presence!!.lastSeenAt!!)
+                                                val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date) == SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+                                                val format = if (sameDay) "hh:mm a" else "MMM d, hh:mm a"
+                                                "Last seen at ${SimpleDateFormat(format, Locale.getDefault()).format(date)}"
+                                            }
+                                            else -> "offline"
+                                        }
+                                        if (presence!!.isTyping) {
+                                            TypingIndicator()
+                                        } else {
+                                            Text(
+                                                statusText, 
+                                                style = MaterialTheme.typography.labelMedium, 
+                                                color = if (presence!!.isOnline) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Non-RAG Users: Big Bold Room Name Banner (clicks -> Media Gallery)
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.navigateToMediaGallery() }
+                                    .padding(horizontal = 12.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    displayName, 
+                                    style = MaterialTheme.typography.headlineMedium, 
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (presence != null && !isDecoyMode) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 1.dp)
+                                    ) {
+                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (presence!!.isOnline) Color(0xFF4CAF50) else Color.Gray))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        val statusText = when {
+                                            presence!!.isTyping -> "" // Handled by TypingIndicator below
+                                            presence!!.isOnline -> "Online"
+                                            presence!!.lastSeenAt != null -> {
+                                                val date = Date(presence!!.lastSeenAt!!)
+                                                val sameDay = SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(date) == SimpleDateFormat("yyyyMMdd", Locale.getDefault()).format(Date())
+                                                val format = if (sameDay) "hh:mm a" else "MMM d, hh:mm a"
+                                                "Last seen at ${SimpleDateFormat(format, Locale.getDefault()).format(date)}"
+                                            }
+                                            else -> "offline"
+                                        }
+                                        if (presence!!.isTyping) {
+                                            TypingIndicator()
+                                        } else {
+                                            Text(
+                                                statusText, 
+                                                style = MaterialTheme.typography.labelMedium, 
+                                                color = if (presence!!.isOnline) Color(0xFF4CAF50) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -878,6 +1250,25 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                     },
                                     leadingIcon = { Icon(if (isSearchVisible) Icons.Default.Close else Icons.Default.Search, null) }
                                 )
+                                val isRagUser = viewModel.getChatUsername().trim().equals("RAG", ignoreCase = true)
+                                DropdownMenuItem(
+                                    text = { Text("Shared Media Gallery") },
+                                    onClick = { 
+                                        viewModel.navigateToMediaGallery()
+                                        showMenu = false 
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.PermMedia, null) }
+                                )
+                                if (isRagUser) {
+                                    DropdownMenuItem(
+                                        text = { Text("Switch Room / Vault") },
+                                        onClick = { 
+                                            showVaultSwitcherDialog = true
+                                            showMenu = false 
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.SwapHoriz, null) }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Settings") },
                                     onClick = { 
@@ -894,18 +1285,20 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
                                     },
                                     leadingIcon = { Icon(Icons.Default.DeleteSweep, null) }
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Exit / Switch Room") },
-                                    onClick = { 
-                                        viewModel.exitRoom()
-                                        showMenu = false 
-                                    },
-                                    leadingIcon = { Icon(Icons.Default.ExitToApp, null) }
-                                )
+                                if (isRagUser) {
+                                    DropdownMenuItem(
+                                        text = { Text("Exit / Switch Room") },
+                                        onClick = { 
+                                            viewModel.exitRoom()
+                                            showMenu = false 
+                                        },
+                                        leadingIcon = { Icon(Icons.Default.ExitToApp, null) }
+                                    )
+                                }
                             }
                         }
                     },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
+                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = if (isDark) Color(0xFF0F0F14).copy(alpha = 0.4f) else Color.White.copy(alpha = 0.5f))
                 )
                 if (isSearchVisible && !isDecoyMode) {
                     Surface(
@@ -950,22 +1343,6 @@ fun ChatViewScreen(viewModel: NotesViewModel) {
     ) { p ->
         Box(modifier = Modifier.fillMaxSize().padding(p)) {
             val isDark = isSystemInDarkTheme()
-            val backgroundColor = when(wallpaperIndex) {
-                1 -> Color(0xFFE3F2FD)
-                2 -> Color(0xFFF1F8E9)
-                3 -> Color(0xFFF3E5F5)
-                else -> MaterialTheme.colorScheme.background
-            }
-            
-            Box(modifier = Modifier.fillMaxSize().background(backgroundColor))
-            
-            Image(
-                painter = painterResource(R.drawable.chat_bg), 
-                contentDescription = null, 
-                modifier = Modifier.fillMaxSize(), 
-                contentScale = ContentScale.Crop, 
-                alpha = if (isDark) 0.1f else 0.05f
-            )
             Column(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp)) {
                     items(visibleMessages, key = { it.firestoreDocumentName }) { msg -> 
@@ -1500,6 +1877,88 @@ fun EmojiPickerBottomSheet(onEmojiSelected: (String) -> Unit, onDismiss: () -> U
     }
 }
 
+@Composable
+fun ClickableMessageText(
+    text: String,
+    style: androidx.compose.ui.text.TextStyle,
+    color: Color,
+    isDeleted: Boolean,
+    searchQuery: String,
+    modifier: Modifier = Modifier
+) {
+    val uriHandler = LocalUriHandler.current
+    val linkColor = if (color == Color.White) Color(0xFF80DEEA) else Color(0xFF0091EA)
+
+    val annotatedString = remember(text, searchQuery, color) {
+        buildAnnotatedString {
+            val urlPattern = java.util.regex.Pattern.compile(
+                "(?:https?://|www\\.)[a-zA-Z0-9.\\-_~:/?#\\[\\]@!$&'()*+,;=%]+",
+                java.util.regex.Pattern.CASE_INSENSITIVE
+            )
+            val matcher = urlPattern.matcher(text)
+            var lastIndex = 0
+
+            while (matcher.find()) {
+                val start = matcher.start()
+                val end = matcher.end()
+
+                if (start > lastIndex) {
+                    append(text.substring(lastIndex, start))
+                }
+
+                val rawUrl = text.substring(start, end)
+                val fullUrl = if (rawUrl.startsWith("www.", ignoreCase = true)) "https://$rawUrl" else rawUrl
+
+                pushStringAnnotation(tag = "URL", annotation = fullUrl)
+                withStyle(
+                    style = SpanStyle(
+                        color = linkColor,
+                        textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                ) {
+                    append(rawUrl)
+                }
+                pop()
+
+                lastIndex = end
+            }
+
+            if (lastIndex < text.length) {
+                append(text.substring(lastIndex))
+            }
+        }
+    }
+
+    if (isDeleted || searchQuery.isNotBlank()) {
+        val displayedAnnotated = if (isDeleted) AnnotatedString(text) 
+        else getAnnotatedString(text, searchQuery, Color.Yellow.copy(alpha = 0.5f))
+        
+        Text(
+            text = displayedAnnotated,
+            style = if (isDeleted) style.copy(fontStyle = FontStyle.Italic, color = color) else style.copy(color = color),
+            modifier = modifier
+        )
+    } else {
+        @Suppress("DEPRECATION")
+        androidx.compose.foundation.text.ClickableText(
+            text = annotatedString,
+            style = style.copy(color = color),
+            modifier = modifier,
+            onClick = { offset ->
+                annotatedString.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                    .firstOrNull()?.let { annotationItem ->
+                        try {
+                            uriHandler.openUri(annotationItem.item)
+                        } catch (e: Exception) {
+                            android.util.Log.e("ClickableText", "Failed to open link", e)
+                        }
+                    }
+            }
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatBubble(
@@ -1514,10 +1973,23 @@ fun ChatBubble(
     val isDark = isSystemInDarkTheme()
     val alignment = if (message.isFromUser) Alignment.End else Alignment.Start
     
-    val containerColor = if (message.isFromUser) MaterialTheme.colorScheme.primary else Color(otherBubbleColorLong.toInt())
-    val contentColor = if (message.isFromUser) MaterialTheme.colorScheme.onPrimary 
-                      else if (otherBubbleColorLong == 0xFFE3F2FD || otherBubbleColorLong == 0xFFF1F8E9 || otherBubbleColorLong == 0xFFF3E5F5) Color.Black 
-                      else Color.White
+    val containerColor = if (message.isFromUser) {
+        if (isDark) Color(0xFF6750A4).copy(alpha = 0.85f) 
+        else Color(0xFF6750A4).copy(alpha = 0.92f)
+    } else {
+        if (isDark) Color(0xFF2A2B36).copy(alpha = 0.75f) 
+        else Color(0xFFEFEFF8).copy(alpha = 0.90f)
+    }
+    val contentColor = if (message.isFromUser) {
+        Color.White
+    } else {
+        if (isDark) Color.White.copy(alpha = 0.95f) else Color(0xFF151520)
+    }
+    val bubbleBorder = BorderStroke(
+        1.dp, 
+        if (message.isFromUser) Color.White.copy(alpha = if (isDark) 0.35f else 0.6f) 
+        else Color.White.copy(alpha = if (isDark) 0.2f else 0.55f)
+    )
     
     val bubbleShape = if (message.isFromUser) 
         RoundedCornerShape(24.dp, 24.dp, 4.dp, 24.dp) 
@@ -1623,9 +2095,10 @@ fun ChatBubble(
 
     Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalAlignment = alignment) {
         Surface(
-            color = if (isDeleted) containerColor.copy(alpha = 0.6f) else containerColor, 
+            color = if (isDeleted) containerColor.copy(alpha = 0.4f) else containerColor, 
             shape = bubbleShape, 
-            shadowElevation = 1.dp,
+            border = bubbleBorder,
+            shadowElevation = 4.dp,
             modifier = Modifier.combinedClickable(
                 enabled = !isDeleted,
                 onClick = { onClick() },
@@ -1672,12 +2145,14 @@ fun ChatBubble(
                 }
                 val displayedText = if (isDeleted) "🚫 This message was deleted" else message.messageText
                 val finalTextColor = if (isDeleted) contentColor.copy(alpha = 0.5f) else contentColor
-                
-                Text(
-                    text = if (isDeleted || searchQuery.isBlank()) AnnotatedString(displayedText) 
-                           else getAnnotatedString(displayedText, searchQuery, Color.Yellow.copy(alpha = 0.5f)),
-                    style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic, color = finalTextColor) 
-                           else textStyle.copy(color = finalTextColor)
+
+                ClickableMessageText(
+                    text = displayedText,
+                    style = if (isDeleted) textStyle.copy(fontStyle = FontStyle.Italic, color = finalTextColor) else textStyle.copy(color = finalTextColor),
+                    color = finalTextColor,
+                    isDeleted = isDeleted,
+                    searchQuery = searchQuery,
+                    modifier = Modifier.padding(bottom = 2.dp)
                 )
                 
                 // Reaction Badges
@@ -1737,36 +2212,155 @@ fun ChatBubble(
 
 
 
+@Composable
+fun ZoomablePagerImage(
+    model: Any?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    onTap: (() -> Unit)? = null
+) {
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+
+    val transformState = rememberTransformableState { zoomChange, offsetChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 5f)
+        if (scale == 1f) {
+            offset = androidx.compose.ui.geometry.Offset.Zero
+        } else {
+            offset += offsetChange
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        scale = if (scale > 1f) 1f else 2.5f
+                        offset = androidx.compose.ui.geometry.Offset.Zero
+                    },
+                    onTap = { onTap?.invoke() }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = model,
+            contentDescription = contentDescription,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = scale,
+                    scaleY = scale,
+                    translationX = offset.x,
+                    translationY = offset.y
+                )
+                .transformable(state = transformState),
+            contentScale = ContentScale.Fit
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
     val mediaMessages by viewModel.chatMediaMessages.collectAsStateWithLifecycle()
-    var previewImageUri by remember { mutableStateOf<String?>(null) }
+    var selectedImageIndex by remember { mutableStateOf<Int?>(null) }
     
     var selectedMessages by remember { mutableStateOf(setOf<String>()) }
     val isSelectionMode = selectedMessages.isNotEmpty()
 
-    if (previewImageUri != null) {
+    if (selectedImageIndex != null && selectedImageIndex!! in mediaMessages.indices) {
+        val initialPage = selectedImageIndex!!
+        val pagerState = androidx.compose.foundation.pager.rememberPagerState(initialPage = initialPage, pageCount = { mediaMessages.size })
+        val coroutineScope = rememberCoroutineScope()
+
         Dialog(
-            onDismissRequest = { previewImageUri = null },
+            onDismissRequest = { selectedImageIndex = null },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = Color.Black.copy(alpha = 0.9f)
+                color = Color.Black.copy(alpha = 0.95f)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AsyncImage(
-                        model = previewImageUri,
-                        contentDescription = null,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Fit
-                    )
-                    IconButton(
-                        onClick = { previewImageUri = null },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(16.dp).statusBarsPadding()
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    androidx.compose.foundation.pager.HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.fillMaxSize()
+                    ) { page ->
+                        val msg = mediaMessages.getOrNull(page)
+                        val imageModel = msg?.imagePath ?: msg?.audioPath
+                        ZoomablePagerImage(
+                            model = imageModel,
+                            contentDescription = "Media ${page + 1}",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Top Bar overlay with Counter and Close
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Close, null, tint = Color.White)
+                        Text(
+                            "${pagerState.currentPage + 1} / ${mediaMessages.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(onClick = { selectedImageIndex = null }) {
+                            Icon(Icons.Default.Close, "Close", tint = Color.White)
+                        }
+                    }
+
+                    // Left Navigation Arrow
+                    if (pagerState.currentPage > 0) {
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.5f),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Default.KeyboardArrowLeft, "Previous", tint = Color.White, modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Navigation Arrow
+                    if (pagerState.currentPage < mediaMessages.size - 1) {
+                        IconButton(
+                            onClick = {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                }
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.5f),
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Default.KeyboardArrowRight, "Next", tint = Color.White, modifier = Modifier.size(32.dp))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1835,7 +2429,8 @@ fun ChatMediaGalleryScreen(viewModel: NotesViewModel) {
                                         selectedMessages = if (isSelected) selectedMessages - msg.firestoreDocumentName
                                                           else selectedMessages + msg.firestoreDocumentName
                                     } else {
-                                        if (msg.imagePath != null) previewImageUri = msg.imagePath
+                                        val idx = mediaMessages.indexOf(msg)
+                                        if (idx != -1) selectedImageIndex = idx
                                     }
                                 },
                                 onLongClick = {
@@ -1888,7 +2483,7 @@ fun ChatRegistrationScreen(v: NotesViewModel) {
     var r by remember { mutableStateOf("") }
     val isDark = isSystemInDarkTheme()
     
-    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Box(modifier = Modifier.fillMaxSize()) {
         // Decorative background elements
         Canvas(modifier = Modifier.fillMaxSize().alpha(0.1f)) {
             drawCircle(
@@ -2040,12 +2635,14 @@ fun SettingsScreen(viewModel: NotesViewModel) {
     val fingerprintEnabled by viewModel.fingerprintEnabled.collectAsStateWithLifecycle()
     val tiltUnlockEnabled by viewModel.tiltUnlockEnabled.collectAsStateWithLifecycle()
     val notificationsEnabled by viewModel.notificationsEnabled.collectAsStateWithLifecycle()
+    val notificationSoundEnabled by viewModel.notificationSoundEnabled.collectAsStateWithLifecycle()
+    val notificationVibrateEnabled by viewModel.notificationVibrateEnabled.collectAsStateWithLifecycle()
     val bulbSeconds by viewModel.bulbLongPressSeconds.collectAsStateWithLifecycle()
     val stockMinutes by viewModel.stockUpdateIntervalMinutes.collectAsStateWithLifecycle()
     val otherBubbleColor by viewModel.otherUserBubbleColor.collectAsStateWithLifecycle()
     val wallpaperIndex by viewModel.chatWallpaper.collectAsStateWithLifecycle()
     val otherUserAlias by viewModel.otherUserAlias.collectAsStateWithLifecycle()
-    val showWordCloud by viewModel.showWordCloud.collectAsStateWithLifecycle()
+    val appThemeMode by viewModel.appThemeMode.collectAsStateWithLifecycle()
 
     var aliasInput by remember { mutableStateOf(otherUserAlias) }
     var decoyPinInput by remember { mutableStateOf("") }
@@ -2061,18 +2658,22 @@ fun SettingsScreen(viewModel: NotesViewModel) {
         0xFF5D4037L  // Brown
     )
 
+    val textColor = MaterialTheme.colorScheme.onSurface
+
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
             TopAppBar(
-                title = { Text("Settings") },
+                title = { Text("Settings", color = textColor) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 navigationIcon = {
                     IconButton(onClick = { viewModel.navigateToChatDirectly() }) {
-                        Icon(Icons.AutoMirrored.Default.ArrowBack, null)
+                        Icon(Icons.AutoMirrored.Default.ArrowBack, null, tint = textColor)
                     }
                 },
                 actions = {
                     TextButton(onClick = { viewModel.navigateToChatDirectly() }) {
-                        Text("Save", fontWeight = FontWeight.Bold)
+                        Text("Save", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             )
@@ -2082,7 +2683,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             Text("Chat Appearance", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
             
-            Text("Font Size: ${chatFontSize.toInt()}sp")
+            Text("Font Size: ${chatFontSize.toInt()}sp", color = textColor)
             Slider(
                 value = chatFontSize,
                 onValueChange = { viewModel.updateChatFontSize(it) },
@@ -2091,53 +2692,24 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             )
             
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Bold Text")
+                Text("Bold Text", color = textColor)
                 Switch(checked = chatIsBold, onCheckedChange = { viewModel.toggleChatBold() })
             }
             
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Italic Text")
+                Text("Italic Text", color = textColor)
                 Switch(checked = chatIsItalic, onCheckedChange = { viewModel.toggleChatItalic() })
-            }
-            
-            Spacer(Modifier.height(24.dp))
-            Text("Bubble Colors", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-            Spacer(Modifier.height(16.dp))
-            Text("Other User Bubble Color", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(12.dp))
-            
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
-                items(palette) { colorLong ->
-                    val isSelected = otherBubbleColor == colorLong
-                    Surface(
-                        onClick = { viewModel.updateOtherUserBubbleColor(colorLong) },
-                        modifier = Modifier.size(44.dp),
-                        shape = CircleShape,
-                        color = Color(colorLong.toInt()),
-                        border = if (isSelected) BorderStroke(3.dp, MaterialTheme.colorScheme.primary) else null,
-                        shadowElevation = if (isSelected) 4.dp else 0.dp
-                    ) {
-                        if (isSelected) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
-                }
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Chat Wallpaper Background", style = MaterialTheme.typography.bodyMedium)
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                listOf("Default", "Blue", "Green", "Purple").forEachIndexed { index, name ->
-                    val isSelected = wallpaperIndex == index
+            Text("Glass UI Theme Mode", style = MaterialTheme.typography.bodyMedium, color = textColor)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("System Default", "Glass Dark", "Glass Light").forEachIndexed { index, name ->
+                    val isSelected = appThemeMode == index
                     FilterChip(
                         selected = isSelected,
-                        onClick = { viewModel.updateChatWallpaper(index) },
+                        onClick = { viewModel.updateAppThemeMode(index) },
                         label = { Text(name) }
                     )
                 }
@@ -2147,7 +2719,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             Text("Access", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
 
-            Text("Bulb Long-Press: ${bulbSeconds}s")
+            Text("Bulb Long-Press: ${bulbSeconds}s", color = textColor)
             Slider(
                 value = bulbSeconds.toFloat(),
                 onValueChange = { viewModel.updateBulbLongPressSeconds(it.toInt()) },
@@ -2156,39 +2728,83 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             )
             
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Fingerprint Unlock")
+                Text("Fingerprint Unlock", color = textColor)
                 Switch(checked = fingerprintEnabled, onCheckedChange = { viewModel.toggleFingerprint() })
             }
             
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Gravity Tilt Unlock")
+                Text("Gravity Tilt Unlock", color = textColor)
                 Switch(checked = tiltUnlockEnabled, onCheckedChange = { viewModel.toggleTiltUnlock() })
             }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Show Word Cloud Background")
-                Switch(checked = showWordCloud, onCheckedChange = { viewModel.toggleWordCloud() })
-            }
             
+            val isRagUser = viewModel.getChatUsername().trim().equals("RAG", ignoreCase = true)
+            if (isRagUser) {
+                Spacer(Modifier.height(24.dp))
+                Text("Room Management", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(16.dp))
+                Text("Current Vault ID: ${viewModel.getChatRoomId()}", style = MaterialTheme.typography.bodyMedium, color = textColor)
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { viewModel.exitRoom() },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.ExitToApp, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Exit & Switch Room")
+                }
+            }
+
             Spacer(Modifier.height(24.dp))
-            Text("Room Management", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            Text("Google Account Sync", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
-            Text("Current Vault ID: ${viewModel.getChatRoomId()}", style = MaterialTheme.typography.bodyMedium)
+
+            var googleAccountInput by remember { mutableStateOf(com.example.data.GoogleDriveSyncService.getConnectedAccount(context) ?: "") }
+            OutlinedTextField(
+                value = googleAccountInput,
+                onValueChange = { googleAccountInput = it; com.example.data.GoogleDriveSyncService.setConnectedAccount(context, it.ifBlank { null }) },
+                label = { Text("Connected Google Account") },
+                placeholder = { Text("e.g. user@gmail.com") },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.CloudSync, null) }
+            )
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = { viewModel.exitRoom() },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.ExitToApp, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Exit & Switch Room")
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (googleAccountInput.isNotBlank()) {
+                            viewModel.backupNotesToGoogleCloud(context)
+                            Toast.makeText(context, "Notes synced to Google Cloud", Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(context, "Please enter Google Account email", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CloudUpload, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Sync Now")
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (googleAccountInput.isNotBlank()) {
+                            viewModel.restoreNotesFromGoogleCloud(context)
+                            Toast.makeText(context, "Restored notes from Google Cloud", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.CloudDownload, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Restore")
+                }
             }
 
             Spacer(Modifier.height(24.dp))
             Text("Sync Settings", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.height(16.dp))
 
-            Text("ORCL Refresh Interval: ${stockMinutes} min")
+            Text("ORCL Refresh Interval: ${stockMinutes} min", color = textColor)
             Slider(
                 value = stockMinutes.toFloat(),
                 onValueChange = { viewModel.updateStockUpdateIntervalMinutes(it.toInt()) },
@@ -2198,8 +2814,155 @@ fun SettingsScreen(viewModel: NotesViewModel) {
 
             Spacer(Modifier.height(16.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Enable Notifications")
+                Text("Enable Push Notifications", color = textColor)
                 Switch(checked = notificationsEnabled, onCheckedChange = { viewModel.toggleNotifications() })
+            }
+
+            if (notificationsEnabled) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Notification Sound (Facebook Pop)", color = textColor)
+                    Switch(checked = notificationSoundEnabled, onCheckedChange = { viewModel.toggleNotificationSound() })
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("Notification Vibration", color = textColor)
+                    Switch(checked = notificationVibrateEnabled, onCheckedChange = { viewModel.toggleNotificationVibrate() })
+                }
+
+                Spacer(Modifier.height(12.dp))
+                val testScope = rememberCoroutineScope()
+                OutlinedButton(
+                    onClick = {
+                        Toast.makeText(context, "Simulating message in 5s... Press Home to go to homescreen!", Toast.LENGTH_LONG).show()
+                        testScope.launch {
+                            delay(5000L)
+                            withContext(Dispatchers.IO) {
+                                val db = com.example.data.AppDatabase.getInstance(context)
+                                val testMsg = com.example.data.ChatMessage(
+                                    firestoreDocumentName = "test_msg_${System.currentTimeMillis()}",
+                                    messageText = "Test incoming message",
+                                    isFromUser = false,
+                                    sender = "System Test",
+                                    timestamp = System.currentTimeMillis(),
+                                    status = com.example.data.MessageStatus.SENT
+                                )
+                                db.chatDao().insertMessage(testMsg)
+                                NotesViewModel.triggerNotification(context)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.NotificationsActive, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Test Notification (5s Delay)")
+                }
+            }
+
+            if (viewModel.getChatUsername().trim().equals("RAG", ignoreCase = true)) {
+                Spacer(Modifier.height(24.dp))
+                Text("Express Your Love", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(16.dp))
+
+                val dailyLoveMessage by viewModel.dailyLoveMessage.collectAsStateWithLifecycle()
+                val isGeneratingLoveMessage by viewModel.isGeneratingLoveMessage.collectAsStateWithLifecycle()
+                val clipboardManager = LocalClipboardManager.current
+                var isTeluguMode by remember { mutableStateOf(true) }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Favorite, contentDescription = "Love", tint = Color(0xFFE91E63), modifier = Modifier.size(24.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Message for Girlfriend / Wife", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        
+                        Spacer(Modifier.height(12.dp))
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = isTeluguMode,
+                                onClick = { isTeluguMode = true },
+                                label = { Text("Telugu (English Script)") }
+                            )
+                            FilterChip(
+                                selected = !isTeluguMode,
+                                onClick = { isTeluguMode = false },
+                                label = { Text("English") }
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+
+                        if (dailyLoveMessage.isNotBlank()) {
+                            Text(
+                                dailyLoveMessage,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        clipboardManager.setText(AnnotatedString(dailyLoveMessage))
+                                        Toast.makeText(context, "Love message copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy Message")
+                                }
+
+                                OutlinedButton(
+                                    onClick = { viewModel.generateDailyLoveMessage(context, isTeluguMode) },
+                                    enabled = !isGeneratingLoveMessage,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (isGeneratingLoveMessage) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Refresh, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("New Message")
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "Generate a natural, everyday 3-to-4 sentence message in Telugu (typed in English script) expressing your love and care.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Button(
+                                onClick = { viewModel.generateDailyLoveMessage(context, isTeluguMode) },
+                                enabled = !isGeneratingLoveMessage,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (isGeneratingLoveMessage) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Generating...")
+                                } else {
+                                    Icon(Icons.Default.AutoAwesome, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Generate Love Message")
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(Modifier.height(24.dp))
@@ -2216,7 +2979,7 @@ fun SettingsScreen(viewModel: NotesViewModel) {
             )
 
             Spacer(Modifier.height(16.dp))
-            Text("Decoy PIN (Opens empty chat)")
+            Text("Decoy PIN (Opens empty chat)", color = textColor)
             OutlinedTextField(
                 value = decoyPinInput,
                 onValueChange = { if (it.length <= 4 && it.all { c -> c.isDigit() }) decoyPinInput = it },

@@ -26,8 +26,14 @@ interface NoteDao {
 
 @Dao
 interface ChatDao {
+    @Query("SELECT * FROM chat_messages WHERE roomId = :roomId ORDER BY timestamp ASC")
+    fun getMessagesForRoom(roomId: String): Flow<List<ChatMessage>>
+
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC")
     fun getAllMessages(): Flow<List<ChatMessage>>
+
+    @Query("SELECT MAX(timestamp) FROM chat_messages WHERE roomId = :roomId")
+    suspend fun getLatestTimestampForRoom(roomId: String): Long?
 
     @Query("SELECT MAX(timestamp) FROM chat_messages")
     suspend fun getLatestTimestamp(): Long?
@@ -41,14 +47,23 @@ interface ChatDao {
     @Query("DELETE FROM chat_messages WHERE firestoreDocumentName = :docName")
     suspend fun deleteMessageByDocName(docName: String)
 
+    @Query("UPDATE chat_messages SET roomId = :defaultRoomId WHERE roomId = '' OR roomId IS NULL")
+    suspend fun migrateLegacyBlankRoomIds(defaultRoomId: String)
+
+    @Query("DELETE FROM chat_messages WHERE roomId = :roomId OR roomId = '' OR roomId IS NULL")
+    suspend fun clearMessagesForRoom(roomId: String)
+
     @Query("DELETE FROM chat_messages")
     suspend fun clearAllMessages()
+
+    @Query("SELECT COUNT(*) FROM chat_messages WHERE roomId = :roomId AND isFromUser = 0 AND status != 'READ'")
+    suspend fun getUnreadCountForRoom(roomId: String): Int
 
     @Query("SELECT COUNT(*) FROM chat_messages WHERE isFromUser = 0 AND status != 'READ'")
     suspend fun getUnreadCount(): Int
 }
 
-@Database(entities = [Note::class, ChatMessage::class], version = 11, exportSchema = false)
+@Database(entities = [Note::class, ChatMessage::class], version = 13, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun noteDao(): NoteDao
     abstract fun chatDao(): ChatDao

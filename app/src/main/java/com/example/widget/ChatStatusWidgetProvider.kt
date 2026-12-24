@@ -61,16 +61,24 @@ class ChatStatusWidgetProvider : AppWidgetProvider() {
         }
 
         fun updateAllWidgets(context: Context, isGreen: Boolean) {
+            val prefs = context.getSharedPreferences("secure_notes_prefs", Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("widget_is_green", isGreen).apply()
+
             val appWidgetManager = AppWidgetManager.getInstance(context)
             val componentName = ComponentName(context, ChatStatusWidgetProvider::class.java)
             val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
 
-            val prefs = context.getSharedPreferences("secure_notes_prefs", Context.MODE_PRIVATE)
-            prefs.edit().putBoolean("widget_is_green", isGreen).apply()
-
             for (id in appWidgetIds) {
                 updateWidgetState(context, appWidgetManager, id, isGreen)
             }
+
+            try {
+                val intent = Intent(context, ChatStatusWidgetProvider::class.java).apply {
+                    action = AppWidgetManager.ACTION_APPWIDGET_UPDATE
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, appWidgetIds)
+                }
+                context.sendBroadcast(intent)
+            } catch (e: Exception) {}
         }
     }
 

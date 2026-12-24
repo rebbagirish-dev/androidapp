@@ -10,5 +10,9 @@ data class Note(
     val content: String,
     val timestamp: Long = System.currentTimeMillis(),
     val color: Int = 0, // Index of color in palette
-    val isPinned: Boolean = false
+    val isPinned: Boolean = false,
+    val isChecklist: Boolean = false,
+    val checklistJson: String = "[]",
+    val googleFileId: String? = null,
+    val lastSyncedAt: Long = 0L
 )

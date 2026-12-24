@@ -10,6 +10,7 @@ enum class MessageStatus {
 @Entity(tableName = "chat_messages")
 data class ChatMessage(
     @PrimaryKey val firestoreDocumentName: String,
+    val roomId: String = "",
     val messageText: String,
     val imagePath: String? = null,
     val audioPath: String? = null,

@@ -17,7 +17,7 @@ object SocketService {
         fun onMessageReceived(msg: ChatMessage)
         fun onMessageEdited(msg: ChatMessage)
         fun onMessageDeleted(id: String)
-        fun onRoomCleared()
+        fun onRoomCleared(roomId: String)
         fun onStatusUpdate(data: JSONObject)
         fun onStatusSyncResponse(data: Any)
         fun onPresenceInitial(data: JSONArray)
@@ -77,8 +77,10 @@ object SocketService {
                 this.listener?.onMessageDeleted(data.getString("id"))
             }
 
-            socket?.on("room:cleared") {
-                this.listener?.onRoomCleared()
+            socket?.on("room:cleared") { args ->
+                val data = if (args.isNotEmpty()) args[0] as? JSONObject else null
+                val rId = data?.optString("roomId") ?: ""
+                this.listener?.onRoomCleared(rId)
             }
 
             socket?.on("message:statusUpdate") { args ->
@@ -212,6 +214,27 @@ object SocketService {
         }
     }
 
+    fun emitClearRoom(roomId: String) {
+        try {
+            socket?.emit("room:clear", JSONObject().apply {
+                put("roomId", roomId)
+            })
+        } catch (e: Exception) {
+            Log.e(TAG, "Clear room emit failed", e)
+        }
+    }
+
+    fun leaveRoom(roomId: String, username: String) {
+        try {
+            socket?.emit("presence:leave", JSONObject().apply {
+                put("roomId", roomId)
+                put("username", username)
+            })
+        } catch (e: Exception) {
+            Log.e(TAG, "Leave room emit failed", e)
+        }
+    }
+
     fun disconnect() {
         socket?.disconnect()
         socket?.off()
@@ -235,8 +258,10 @@ object SocketService {
         val statusStr = obj.optString("status", "SENT")
         val status = try { MessageStatus.valueOf(statusStr.uppercase(java.util.Locale.US)) } catch (e: Exception) { MessageStatus.SENT }
         
+        val msgRoomId = obj.optString("roomId", currentRoomId ?: "")
         return ChatMessage(
             firestoreDocumentName = id,
+            roomId = msgRoomId,
             messageText = messageText,
             imagePath = if (imageB64.isNotEmpty()) imageB64 else null,
             audioPath = if (audioB64.isNotEmpty()) audioB64 else null, // Note: This will be Base64 from server

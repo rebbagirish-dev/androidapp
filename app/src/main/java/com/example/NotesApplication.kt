@@ -18,7 +18,8 @@ class NotesApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         createNotificationChannel()
         scheduleSync()
-        com.example.data.NtfyManager.startSubscription(this)
+        com.example.data.ChatSyncReceiver.scheduleAlarm(this)
+        com.example.data.NtfyBackgroundService.startService(this)
     }
 
     override fun newImageLoader(): ImageLoader {
@@ -36,14 +37,13 @@ class NotesApplication : Application(), ImageLoaderFactory {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val name = "Messages"
-            val descriptionText = "Silent badge support for new messages"
-            val importance = NotificationManager.IMPORTANCE_LOW // Low importance hides from status bar but keeps badge
+            val descriptionText = "Icon and badge support for new messages"
+            val importance = NotificationManager.IMPORTANCE_HIGH
             val channel = NotificationChannel("chat_notifications", name, importance).apply {
                 description = descriptionText
                 setShowBadge(true)
-                enableLights(false)
-                enableVibration(false)
-                setSound(null, null)
+                enableLights(true)
+                enableVibration(true)
             }
             val notificationManager: NotificationManager =
                 getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -56,15 +56,14 @@ class NotesApplication : Application(), ImageLoaderFactory {
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
 
-        val syncRequest = OneTimeWorkRequestBuilder<ChatSyncWorker>()
-            .setInitialDelay(2, TimeUnit.MINUTES)
+        val syncRequest = PeriodicWorkRequestBuilder<ChatSyncWorker>(15, TimeUnit.MINUTES)
             .setConstraints(constraints)
             .addTag("ChatSync")
             .build()
 
-        WorkManager.getInstance(this).enqueueUniqueWork(
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
             "ChatSyncWork",
-            ExistingWorkPolicy.REPLACE,
+            ExistingPeriodicWorkPolicy.KEEP,
             syncRequest
         )
     }

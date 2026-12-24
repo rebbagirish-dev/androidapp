@@ -39,49 +39,59 @@ class NotesViewModel(
         val hasNewMessages = MutableStateFlow(false)
         val isSyncing = MutableStateFlow(false)
         val notificationsEnabled = MutableStateFlow(true)
-        val notificationSoundEnabled = MutableStateFlow(false)
+        val notificationSoundEnabled = MutableStateFlow(true)
         val notificationVibrateEnabled = MutableStateFlow(true)
 
         fun triggerNotification(context: Context) {
+            val prefs = context.getSharedPreferences("secure_notes_prefs", Context.MODE_PRIVATE)
+            val isEnabled = prefs.getBoolean("notifications_enabled", true)
+            if (!isEnabled) return
+
             hasNewMessages.value = true
             showSystemNotification(context)
-            
-            if (notificationVibrateEnabled.value) {
+
+            val soundEnabled = prefs.getBoolean("notification_sound_enabled", true)
+            if (soundEnabled) {
+                try {
+                    val mp = android.media.MediaPlayer.create(context, com.example.R.raw.facebook_pop)
+                    mp?.setOnCompletionListener { it.release() }
+                    mp?.start()
+                } catch (e: Exception) {
+                    try {
+                        val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
+                        android.media.RingtoneManager.getRingtone(context, uri).play()
+                    } catch (e2: Exception) {}
+                }
+            }
+
+            val vibrateEnabled = prefs.getBoolean("notification_vibrate_enabled", true)
+            if (vibrateEnabled) {
                 try {
                     val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                        vibrator?.vibrate(android.os.VibrationEffect.createOneShot(200, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+                        vibrator?.vibrate(android.os.VibrationEffect.createOneShot(100, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
                     } else {
-                        @Suppress("DEPRECATION") vibrator?.vibrate(200)
+                        @Suppress("DEPRECATION") vibrator?.vibrate(100)
                     }
-                } catch (e: Exception) {}
-            }
-            if (notificationSoundEnabled.value) {
-                try {
-                    val uri = android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION)
-                    android.media.RingtoneManager.getRingtone(context, uri).play()
                 } catch (e: Exception) {}
             }
         }
 
         private fun showSystemNotification(context: Context) {
-            try {
-                val intent = android.content.Intent(context, com.example.MainActivity::class.java).apply {
-                    flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK
-                }
-                val pendingIntent = android.app.PendingIntent.getActivity(
-                    context, 0, intent, android.app.PendingIntent.FLAG_IMMUTABLE
-                )
+            val prefs = context.getSharedPreferences("secure_notes_prefs", Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("notifications_enabled", true)) return
 
+            try {
                 val builder = androidx.core.app.NotificationCompat.Builder(context, "chat_notifications")
                     .setSmallIcon(com.example.R.drawable.ic_launcher_foreground)
-                    .setContentTitle("System Update")
-                    .setContentText("Check your latest thoughts and notes.")
-                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_LOW) // Matches channel importance
-                    .setContentIntent(pendingIntent)
+                    .setContentTitle("")
+                    .setContentText("")
+                    .setPriority(androidx.core.app.NotificationCompat.PRIORITY_DEFAULT)
+                    .setContentIntent(null)
                     .setAutoCancel(true)
                     .setNumber(1)
-                    .setSilent(true) // Ensures no sound/vibration regardless of channel
+                    .setBadgeIconType(androidx.core.app.NotificationCompat.BADGE_ICON_SMALL)
+                    .setSilent(true)
 
                 val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
                 notificationManager.notify(1001, builder.build())
@@ -136,7 +146,12 @@ class NotesViewModel(
     private var recordingFile: File? = null
     private var recordingTimerJob: Job? = null
 
-    val filteredChatMessages: StateFlow<List<ChatMessage>> = chatMessages
+    val activeRoomId = MutableStateFlow(getChatRoomId())
+    val savedVaults = MutableStateFlow<List<com.example.data.SavedVault>>(emptyList())
+
+    val filteredChatMessages: StateFlow<List<ChatMessage>> = combine(chatMessages, activeRoomId) { msgs, rId ->
+        msgs.filter { it.roomId == rId }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val chatMediaMessages: StateFlow<List<ChatMessage>> = chatMessages
         .map { msgs -> msgs.filter { !it.isDeleted && (it.imagePath != null || it.audioPath != null) }.reversed() }
@@ -189,7 +204,28 @@ class NotesViewModel(
     val otherUserAlias = MutableStateFlow(prefs.getString("other_user_alias", "") ?: "")
     val isDecoyMode = MutableStateFlow(false)
     val tiltUnlockEnabled = MutableStateFlow(prefs.getBoolean("tilt_unlock_enabled", false))
-    val showWordCloud = MutableStateFlow(prefs.getBoolean("show_word_cloud", true))
+    val appThemeMode = MutableStateFlow(prefs.getInt("app_theme_mode", 0)) // 0: System, 1: Dark Glass, 2: Light Glass
+
+    fun updateAppThemeMode(mode: Int) {
+        appThemeMode.value = mode
+        prefs.edit().putInt("app_theme_mode", mode).apply()
+    }
+    val dailyLoveMessage = MutableStateFlow(prefs.getString("daily_love_message", "") ?: "")
+    val isGeneratingLoveMessage = MutableStateFlow(false)
+
+    fun generateDailyLoveMessage(context: Context, isTelugu: Boolean = true) {
+        if (isGeneratingLoveMessage.value) return
+        isGeneratingLoveMessage.value = true
+        viewModelScope.launch {
+            try {
+                val msg = com.example.data.LoveMessageGenerator.generateMessage(context, isTelugu)
+                dailyLoveMessage.value = msg
+            } catch (e: Exception) {
+            } finally {
+                isGeneratingLoveMessage.value = false
+            }
+        }
+    }
     val wordDictionary = MutableStateFlow<Map<String, Int>>(emptyMap())
     val wordPairDictionary = MutableStateFlow<Map<String, Map<String, Int>>>(emptyMap())
     private var lastRobustSyncTime = 0L
@@ -250,12 +286,6 @@ class NotesViewModel(
         val n = !tiltUnlockEnabled.value
         tiltUnlockEnabled.value = n
         prefs.edit().putBoolean("tilt_unlock_enabled", n).apply()
-    }
-
-    fun toggleWordCloud() {
-        val n = !showWordCloud.value
-        showWordCloud.value = n
-        prefs.edit().putBoolean("show_word_cloud", n).apply()
     }
 
     fun updateChatSearchQuery(query: String) {
@@ -361,6 +391,7 @@ class NotesViewModel(
         val msgId = UUID.randomUUID().toString()
         val localMsg = ChatMessage(
             firestoreDocumentName = msgId,
+            roomId = roomId,
             messageText = "[Voice Message]",
             audioPath = path,
             isFromUser = true,
@@ -502,7 +533,6 @@ class NotesViewModel(
             NotesViewModel.notificationVibrateEnabled.value = prefs.getBoolean("notification_vibrate_enabled", true)
             val chatImagesDir = File(application.filesDir, "chat_images")
             if (!chatImagesDir.exists()) chatImagesDir.mkdirs()
-            refreshSampleNote()
             performRobustSync()
             
             // Build word dictionary and pairs from history
@@ -616,10 +646,95 @@ class NotesViewModel(
     fun getChatProjectId(): String = prefs.getString("chat_project_id", FirestoreService.DEFAULT_PROJECT_ID) ?: FirestoreService.DEFAULT_PROJECT_ID
     fun getChatApiKey(): String = prefs.getString("chat_api_key", "") ?: ""
 
+    init {
+        loadSavedVaults()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                com.example.data.AppDatabase.getInstance(getApplication()).chatDao().migrateLegacyBlankRoomIds("GAR")
+            } catch (e: Exception) {}
+        }
+    }
+
+    private fun loadSavedVaults() {
+        val json = prefs.getString("saved_vaults_json", "") ?: ""
+        var list = com.example.data.SavedVault.parseList(json).toMutableList()
+        val currentRoom = getChatRoomId()
+        val currentUsername = getChatUsername()
+        if (currentRoom.isNotBlank() && currentUsername.isNotBlank()) {
+            if (list.none { it.roomId == currentRoom }) {
+                list.add(0, com.example.data.SavedVault(currentRoom, currentUsername, currentRoom))
+                prefs.edit().putString("saved_vaults_json", com.example.data.SavedVault.toJson(list)).apply()
+            }
+        }
+        savedVaults.value = list
+        activeRoomId.value = currentRoom
+    }
+
+    fun saveVault(roomId: String, alias: String, roomName: String = roomId) {
+        val list = savedVaults.value.toMutableList()
+        list.removeAll { it.roomId == roomId.trim() }
+        val newVault = com.example.data.SavedVault(roomId.trim(), alias.trim(), roomName.trim().ifBlank { roomId.trim() })
+        list.add(0, newVault)
+        savedVaults.value = list
+        prefs.edit().putString("saved_vaults_json", com.example.data.SavedVault.toJson(list)).apply()
+        
+        switchActiveVault(newVault)
+    }
+
+    fun switchActiveVault(vault: com.example.data.SavedVault) {
+        stopPolling()
+        prefs.edit()
+            .putString("chat_room_id", vault.roomId)
+            .putString("chat_username", vault.alias)
+            .apply()
+        
+        activeRoomId.value = vault.roomId
+        otherUserPresenceData.value = null
+        updateChatSearchQuery("")
+        
+        viewModelScope.launch(Dispatchers.IO) {
+            val roomId = vault.roomId
+            val username = vault.alias
+            val history = RailwayService.fetchMessages(getApplication(), roomId, username, 0, 100)
+            val locallyDeleted = prefs.getStringSet("deleted_for_me", emptySet()) ?: emptySet()
+            val dao = com.example.data.AppDatabase.getInstance(getApplication()).chatDao()
+            
+            history.filter { !locallyDeleted.contains(it.firestoreDocumentName) }
+                .forEach { msg ->
+                    val msgWithRoom = msg.copy(roomId = roomId)
+                    dao.insertMessage(msgWithRoom)
+                }
+            
+            withContext(Dispatchers.Main) {
+                startPolling()
+                startPresenceHeartbeat()
+                currentScreen.value = Screen.ChatView
+            }
+        }
+    }
+
+    fun deleteVault(roomId: String) {
+        val list = savedVaults.value.toMutableList()
+        list.removeAll { it.roomId == roomId }
+        savedVaults.value = list
+        prefs.edit().putString("saved_vaults_json", com.example.data.SavedVault.toJson(list)).apply()
+        
+        viewModelScope.launch(Dispatchers.IO) {
+            com.example.data.AppDatabase.getInstance(getApplication()).chatDao().clearMessagesForRoom(roomId)
+        }
+
+        if (getChatRoomId() == roomId) {
+            if (list.isNotEmpty()) {
+                switchActiveVault(list.first())
+            } else {
+                prefs.edit().remove("chat_room_id").remove("chat_username").apply()
+                currentScreen.value = Screen.ChatRegistration
+            }
+        }
+    }
+
     fun saveChatRegistration(username: String, roomId: String, projectId: String, apiKey: String = "") {
-        prefs.edit().putString("chat_username", username.trim()).putString("chat_room_id", roomId.trim()).putString("chat_project_id", projectId.trim()).putString("chat_api_key", apiKey.trim()).apply()
-        startPolling()
-        currentScreen.value = Screen.ChatView
+        saveVault(roomId, username, roomId)
     }
 
     fun exitRoom() {
@@ -647,11 +762,12 @@ class NotesViewModel(
                         processedMsg = msg.copy(audioPath = savedPath)
                     }
 
-                    val existing = chatRepository.getMessageByDocName(processedMsg.firestoreDocumentName)
+                    val msgWithRoom = processedMsg.copy(roomId = if (processedMsg.roomId.isBlank()) roomId else processedMsg.roomId)
+                    val existing = chatRepository.getMessageByDocName(msgWithRoom.firestoreDocumentName)
                     val isChatActive = currentScreen.value is Screen.ChatView
                     
                     if (existing == null) {
-                        chatRepository.insertMessage(processedMsg)
+                        chatRepository.insertMessage(msgWithRoom)
                         if (!processedMsg.isFromUser) {
                             SocketService.emitDelivered(processedMsg.firestoreDocumentName, roomId)
                             if (isChatActive) {
@@ -707,7 +823,14 @@ class NotesViewModel(
                     }
                 } 
             }
-            override fun onRoomCleared() { viewModelScope.launch { chatRepository.clearAllMessages() } }
+            override fun onRoomCleared(roomId: String) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val rId = if (roomId.isNotBlank()) roomId else getChatRoomId()
+                    val dao = com.example.data.AppDatabase.getInstance(getApplication()).chatDao()
+                    dao.clearMessagesForRoom(rId)
+                    dao.clearMessagesForRoom("")
+                }
+            }
             override fun onStatusUpdate(data: JSONObject) {
                 viewModelScope.launch {
                     prefs.edit().putLong("last_status_sync", System.currentTimeMillis()).apply()
@@ -929,7 +1052,6 @@ class NotesViewModel(
                                                 orclPrice.value = priceStr
                                                 prefs.edit().putString("last_orcl_price", priceStr).apply()
                                                 lastStockFetchTime = now
-                                                refreshSampleNote()
                                             }
                                         }
                                     }
@@ -952,6 +1074,11 @@ class NotesViewModel(
         backgroundPollingJob = null
         heartbeatJob?.cancel()
         heartbeatJob = null
+        val roomId = getChatRoomId()
+        val username = getChatUsername()
+        if (roomId.isNotBlank() && username.isNotBlank()) {
+            SocketService.leaveRoom(roomId, username)
+        }
         SocketService.disconnect()
     }
 
@@ -1076,22 +1203,7 @@ class NotesViewModel(
         return false
     }
 
-    public fun refreshSampleNote() {
-        viewModelScope.launch {
-            try {
-                val sampleTitles = listOf("Project Alpha Goals", "Meeting Minutes - Q3 Planning", "Productivity Hacks 2024", "Client Feedback Summary", "Marketing Strategy Ideas")
-                val sampleContents = listOf("1. Increase user retention by 20%\n2. Optimize backend response times\n3. Launch the new referral program by September.", "Attendees: John, Sarah, Mark.\nDiscussion on budget allocation and timeline for the upcoming feature set. Next sync on Tuesday.", "Use Pomodoro technique for deep work blocks. Minimize notification distractions. Plan the next day before sleeping.", "User A: Loves the interface but wants faster image uploads.\nUser B: Requested a search feature for archived items.\nUser C: Interface feels smooth.", "Focus on social proof and testimonials. Target the developer community via niche technical blogs. Leverage short-form video content.")
-                val randomIndex = (0 until sampleTitles.size).random()
-                val sampleTitle = sampleTitles[randomIndex]
-                val sampleContent = sampleContents[randomIndex]
-                val existingNotes = noteRepository.allNotes.firstOrNull() ?: emptyList()
-                val sampleNote = existingNotes.find { it.title.startsWith("Project") || it.title.contains("Meeting") || it.title.contains("Ideas") }
-                val finalContent = if (orclPrice.value != null) "$sampleContent\n\n--- Market Update ---\nORCL NYSE Current: ${orclPrice.value}" else sampleContent
-                if (sampleNote != null) noteRepository.update(sampleNote.copy(title = sampleTitle, content = finalContent, timestamp = System.currentTimeMillis()))
-                else if (existingNotes.isEmpty()) noteRepository.insert(Note(title = sampleTitle, content = finalContent, color = (0..5).random(), isPinned = true))
-            } catch (e: Exception) {}
-        }
-    }
+
 
     private fun retryFailedMessages() {
         if (isRetryingMessages.value) return
@@ -1111,12 +1223,58 @@ class NotesViewModel(
         }
     }
 
-    fun saveNote(title: String, content: String, colorIndex: Int, isPinned: Boolean) {
+    fun saveNote(
+        title: String, 
+        content: String, 
+        colorIndex: Int, 
+        isPinned: Boolean,
+        isChecklist: Boolean = false,
+        checklistJson: String = "[]"
+    ) {
         viewModelScope.launch {
             val id = activeNoteId.value
-            if (id == null) noteRepository.insert(Note(title = title, content = content, color = colorIndex, isPinned = isPinned))
-            else noteRepository.getNoteById(id)?.let { noteRepository.update(it.copy(title = title, content = content, color = colorIndex, isPinned = isPinned, timestamp = System.currentTimeMillis())) }
+            if (id == null) {
+                noteRepository.insert(
+                    Note(
+                        title = title, 
+                        content = content, 
+                        color = colorIndex, 
+                        isPinned = isPinned,
+                        isChecklist = isChecklist,
+                        checklistJson = checklistJson
+                    )
+                )
+            } else {
+                noteRepository.getNoteById(id)?.let {
+                    noteRepository.update(
+                        it.copy(
+                            title = title, 
+                            content = content, 
+                            color = colorIndex, 
+                            isPinned = isPinned,
+                            isChecklist = isChecklist,
+                            checklistJson = checklistJson,
+                            timestamp = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
             navigateToNotesList()
+        }
+    }
+
+    fun backupNotesToGoogleCloud(context: Context) {
+        viewModelScope.launch {
+            com.example.data.GoogleDriveSyncService.backupNotesToCloud(context, notes.value)
+        }
+    }
+
+    fun restoreNotesFromGoogleCloud(context: Context) {
+        viewModelScope.launch {
+            val restored = com.example.data.GoogleDriveSyncService.restoreNotesFromCloud(context)
+            restored.forEach { note ->
+                noteRepository.insert(note)
+            }
         }
     }
 
@@ -1172,7 +1330,7 @@ class NotesViewModel(
             val roomId = getChatRoomId()
             val msgId = UUID.randomUUID().toString()
             val replyText = if (replyMsg != null) if (replyMsg.messageText.isNotBlank()) replyMsg.messageText else "Photo" else null
-            val localMsg = ChatMessage(firestoreDocumentName = msgId, messageText = trimmed, imagePath = imagePath, isFromUser = true, sender = username, timestamp = System.currentTimeMillis(), status = MessageStatus.SENT, replyToId = replyMsg?.firestoreDocumentName, replyToText = replyText, replyToSender = replyMsg?.sender)
+            val localMsg = ChatMessage(firestoreDocumentName = msgId, roomId = roomId, messageText = trimmed, imagePath = imagePath, isFromUser = true, sender = username, timestamp = System.currentTimeMillis(), status = MessageStatus.SENT, replyToId = replyMsg?.firestoreDocumentName, replyToText = replyText, replyToSender = replyMsg?.sender)
             chatRepository.insertMessage(localMsg)
             selectedAttachmentPath.value = null
             replyingToMessage.value = null
@@ -1241,9 +1399,13 @@ class NotesViewModel(
     }
 
     fun clearChatHistory() {
-        viewModelScope.launch {
-            RailwayService.clearRoomMessages(getChatRoomId())
-            chatRepository.clearAllMessages()
+        val roomId = getChatRoomId()
+        viewModelScope.launch(Dispatchers.IO) {
+            RailwayService.clearRoomMessages(roomId)
+            SocketService.emitClearRoom(roomId)
+            val dao = com.example.data.AppDatabase.getInstance(getApplication()).chatDao()
+            dao.clearMessagesForRoom(roomId)
+            dao.clearMessagesForRoom("")
             prefs.edit().remove("deleted_for_me").apply()
         }
     }

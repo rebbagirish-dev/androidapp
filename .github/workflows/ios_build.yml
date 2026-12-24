@@ -1,0 +1,41 @@
+name: iOS App Cloud Build
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Build iOS Target on Cloud Mac
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Codebase
+        uses: actions/checkout@v4
+
+      - name: Set up Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v3
+
+      - name: Grant Execute Permission for Gradlew
+        run: chmod +x gradlew
+
+      - name: Build KMP iOS Framework
+        run: ./gradlew :shared:embedAndSignAppleFrameworkForXcode
+
+      - name: Compress Shared Framework Artifact
+        run: |
+          cd shared/build
+          zip -r SharedFramework.zip bin/
+
+      - name: Upload iOS Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iOS-Shared-Framework
+          path: shared/build/SharedFramework.zip

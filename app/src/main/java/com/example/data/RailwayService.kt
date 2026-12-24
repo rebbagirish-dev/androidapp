@@ -97,9 +97,11 @@ object RailwayService {
                         localAudioPath = saveAudioToCache(context, audioB64, id)
                     }
 
+                    val msgRoomId = obj.optString("roomId", roomId)
                     messagesList.add(
                         ChatMessage(
                             firestoreDocumentName = id,
+                            roomId = msgRoomId,
                             messageText = if (isDeleted) "This message was deleted" else messageText,
                             imagePath = if (isDeleted) null else localImagePath,
                             audioPath = if (isDeleted) null else localAudioPath,

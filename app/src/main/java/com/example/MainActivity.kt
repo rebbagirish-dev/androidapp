@@ -60,11 +60,7 @@ class MainActivity : FragmentActivity(), SensorEventListener {
         )
         
         try {
-            database = Room.databaseBuilder(
-                applicationContext,
-                AppDatabase::class.java,
-                "secure_notes_db"
-            ).fallbackToDestructiveMigration().build()
+            database = AppDatabase.getInstance(applicationContext)
 
             noteRepository = NoteRepository(database.noteDao())
             chatRepository = ChatRepository(database.chatDao())
@@ -76,6 +72,7 @@ class MainActivity : FragmentActivity(), SensorEventListener {
         }
 
         enableEdgeToEdge()
+        checkAndRequestNotificationPermission()
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -93,6 +90,14 @@ class MainActivity : FragmentActivity(), SensorEventListener {
                     viewModel = viewModel,
                     modifier = Modifier.fillMaxSize()
                 )
+            }
+        }
+    }
+
+    private fun checkAndRequestNotificationPermission() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
             }
         }
     }
