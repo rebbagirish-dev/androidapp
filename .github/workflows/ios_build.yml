@@ -8,7 +8,7 @@ on:
 jobs:
   build-ios:
     name: Build iOS IPA Package on Cloud Mac
-    runs-on: macos-13
+    runs-on: macos-latest
 
     steps:
       - name: Checkout Codebase
