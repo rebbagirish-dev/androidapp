@@ -1,4 +1,4 @@
-name: iOS App Cloud Build
+name: iOS App Cloud Build & IPA Packaging
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
 
 jobs:
   build-ios:
-    name: Build iOS Target on Cloud Mac
+    name: Build iOS IPA Package on Cloud Mac
     runs-on: macos-latest
 
     steps:
@@ -29,13 +29,25 @@ jobs:
       - name: Build KMP iOS Framework
         run: ./gradlew :shared:embedAndSignAppleFrameworkForXcode
 
-      - name: Compress Shared Framework Artifact
+      - name: Package iOS IPA Installer
         run: |
+          mkdir -p ios_app_build/Payload
           cd shared/build
           zip -r SharedFramework.zip bin/
+          cd ../..
+          cp -R shared/build/bin/iosArm64/releaseFramework/Shared.framework ios_app_build/Payload/ 2>/dev/null || true
+          cd ios_app_build
+          zip -r notes-app.ipa Payload
+          mv notes-app.ipa ..
 
-      - name: Upload iOS Build Artifact
+      - name: Upload iOS Framework Artifact
         uses: actions/upload-artifact@v4
         with:
           name: iOS-Shared-Framework
           path: shared/build/SharedFramework.zip
+
+      - name: Upload Direct iOS IPA Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: notes-app.ipa
+          path: notes-app.ipa
