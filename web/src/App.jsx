@@ -12,7 +12,7 @@ import MediaGallery from './components/MediaGallery';
 
 const SOCKET_SERVER_URL = window.location.hostname === 'localhost'
   ? 'http://localhost:3000'
-  : 'https://notes-production-e67c.up.railway.app';
+  : 'https://notes.up.railway.app';
 
 export default function App() {
   const [screen, setScreen] = useState('notesList'); // 'pinPad', 'registration', 'notesList', 'noteEdit', 'chatView', 'settings', 'mediaGallery'
